@@ -38,8 +38,7 @@ Also: saved logins (user, key, password kept in the system keyring and typed in 
 
 ## Roadmap
 
-SFTP panel · split panes · snippets · port-forwarding UI · encrypted sync (git / WebDAV) · light theme ·
-export to `~/.ssh/config` · packages (Flatpak, AppImage, deb/rpm)
+See [TODO.md](TODO.md).
 
 ## Install
 
