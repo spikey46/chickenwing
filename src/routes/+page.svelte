@@ -148,6 +148,8 @@
       ]
     : [{ id: "", name: "", remote: null as boolean | null, none: "__none__", count: store.hosts.length }]);
   $effect(() => { if (!store.server && ["__local__", "__server__", "__shared_none__"].includes(selectedGroup ?? "")) selectedGroup = null; });
+  // shared hosts are added on the server's page: a "New host" here would only make a local one
+  const serverView = $derived(!!store.server && (selectedGroup === "__server__" || selectedGroup === "__shared_none__" || !!groupById.get(selectedGroup ?? "")?.remote));
   const viewName = $derived(selectedGroup === null ? "All hosts" : NAMES[selectedGroup] ?? groupPath(selectedGroup, store.groups));
   const firstRun = $derived(!store.hosts.length && selectedGroup === null && !query.trim());
   function addHost() { editing = newHost(selectedGroup && selectedGroup in NAMES ? null : selectedGroup); }
@@ -833,7 +835,11 @@
         <div class="toolbar">
           <h1 title={viewName}>{viewName}</h1>
           {#if !firstRun}
-            <button class="primary" onclick={addHost}><Icon name="plus" />New host</button>
+            {#if serverView}
+              <button class="primary" title="Shared hosts are added on the server's web page, then synced" onclick={() => openUrl(store.server!.url).catch((e) => say(`${e}`))}><Icon name="plus" />Add on the server</button>
+            {:else}
+              <button class="primary" onclick={addHost}><Icon name="plus" />New host</button>
+            {/if}
             <div class="menu-wrap" onfocusout={(e) => { if (e.relatedTarget instanceof Element && !e.currentTarget.contains(e.relatedTarget)) importMenu = false; }}
                  role="presentation" onkeydown={(e) => { if (e.key === "Escape") { importMenu = false; e.currentTarget.querySelector("button")?.focus(); } }}>
               <button class="ghost" aria-expanded={importMenu} onclick={() => (importMenu = !importMenu)}>Import / Export <Icon name="down" size={14} /></button>
