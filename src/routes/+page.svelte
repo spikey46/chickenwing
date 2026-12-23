@@ -225,6 +225,7 @@
   const connectedIds = $derived(new Set(tabs.flatMap((t) => t.panes).filter((p) => !p.ended && p.host).map((p) => p.host!.id)));
   const flat = $derived(sections.flatMap((s) => s.hosts));
   const picked = $derived(flat.filter((h) => sel.has(h.id)));
+  const pickedShared = $derived(picked.some((h) => h.remote)); // the server owns these
 
   function clickCard(h: Host, e: MouseEvent) {
     ctx = null;
@@ -1030,11 +1031,10 @@
     {:else}
       <button onclick={connectPicked}>▶ Connect</button>
     {/if}
-    {@const shared = picked.some((h) => h.remote)}
-    {#if picked.length === 1}<button onclick={editPicked}>{shared ? "🔑 Your login…" : "✎ Edit"}</button>{/if}
-    {#if !shared}<button onclick={movePicked}>⇢ Move{picked.length > 1 ? ` ${picked.length}` : ""} to group…</button>{/if}
-    <button onclick={duplicatePicked}>⧉ {shared ? "Copy to this computer" : "Duplicate"}{picked.length > 1 ? ` (${picked.length})` : ""}</button>
-    {#if !shared}
+    {#if picked.length === 1}<button onclick={editPicked}>{pickedShared ? "🔑 Your login…" : "✎ Edit"}</button>{/if}
+    {#if !pickedShared}<button onclick={movePicked}>⇢ Move{picked.length > 1 ? ` ${picked.length}` : ""} to group…</button>{/if}
+    <button onclick={duplicatePicked}>⧉ {pickedShared ? "Copy to this computer" : "Duplicate"}{picked.length > 1 ? ` (${picked.length})` : ""}</button>
+    {#if !pickedShared}
       <hr />
       <button class="danger" onclick={deletePicked}>🗑 Delete{picked.length > 1 ? ` ${picked.length}` : ""}</button>
     {/if}
