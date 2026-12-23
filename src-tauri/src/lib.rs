@@ -28,9 +28,9 @@ fn import_ssh_config(path: Option<String>) -> Result<(Store, usize), String> {
 }
 
 #[tauri::command]
-fn import_termius_csv(path: String) -> Result<(Store, usize), String> {
+fn import_csv(path: String) -> Result<(Store, usize), String> {
     let mut s = store::load()?;
-    let n = s.import_termius_csv(&path)?;
+    let n = s.import_csv(&path)?;
     store::save(&s)?;
     Ok((s, n))
 }
@@ -134,7 +134,7 @@ pub fn run() {
             load_store,
             save_store,
             import_ssh_config,
-            import_termius_csv,
+            import_csv,
             export_backup,
             import_backup,
             ssh_command,

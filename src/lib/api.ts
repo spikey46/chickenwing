@@ -54,7 +54,8 @@ export const api = {
   save: (store: Store) => invoke<void>("save_store", { store }),
   /** No path = ~/.ssh/config. */
   importSshConfig: (path?: string) => invoke<[Store, number]>("import_ssh_config", { path: path ?? null }),
-  importTermiusCsv: (path: string) => invoke<[Store, number]>("import_termius_csv", { path }),
+  /** Host list as CSV (a Termius export works too). */
+  importCsv: (path: string) => invoke<[Store, number]>("import_csv", { path }),
   /** Writes groups, hosts and logins (no passwords) to a file; returns [hosts, logins]. */
   exportBackup: (path: string) => invoke<[number, number]>("export_backup", { path }),
   /** Merges a backup file; returns [store, hosts added, logins added]. */

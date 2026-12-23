@@ -253,20 +253,32 @@ impl Store {
         Ok(added)
     }
 
-    /// Termius CSV export: Groups,Label,Tags,Hostname/IP,Protocol,Port
-    pub fn import_termius_csv(&mut self, path: &str) -> Result<usize, String> {
+    /// A host list as CSV with a header row; only an address column is required.
+    /// Columns are matched by name, case ignored, in any order (a Termius export fits as is):
+    /// address = Hostname/IP, Hostname, Host, Address, IP · label = Label, Name, Alias ·
+    /// group = Groups, Group, Folder (`A/B` or `A\B` nests) · Port · User, Username, Login · Tags.
+    /// Separator `,` or `;` (as spreadsheets save it), whichever the header row uses more.
+    pub fn import_csv(&mut self, path: &str) -> Result<usize, String> {
+        let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let text = text.trim_start_matches('\u{feff}');
+        let first = text.lines().next().unwrap_or("");
+        let sep = if first.matches(';').count() > first.matches(',').count() { b';' } else { b',' };
         let mut rdr = csv::ReaderBuilder::new()
             .flexible(true)
-            .from_path(path)
-            .map_err(|e| e.to_string())?;
+            .delimiter(sep)
+            .from_reader(text.as_bytes());
         let headers = rdr.headers().map_err(|e| e.to_string())?.clone();
-        let col = |name: &str| headers.iter().position(|h| h.trim().eq_ignore_ascii_case(name));
-        let (c_group, c_label, c_tags, c_host, c_port) = (
-            col("Groups"),
-            col("Label"),
-            col("Tags"),
-            col("Hostname/IP").or(col("Hostname")).ok_or("CSV has no Hostname/IP column")?,
-            col("Port"),
+        let col = |names: &[&str]| {
+            names.iter().find_map(|n| headers.iter().position(|h| h.trim().eq_ignore_ascii_case(n)))
+        };
+        let (c_group, c_label, c_tags, c_host, c_port, c_user) = (
+            col(&["Groups", "Group", "Folder"]),
+            col(&["Label", "Name", "Alias"]),
+            col(&["Tags", "Tag"]),
+            col(&["Hostname/IP", "Hostname", "Host", "Address", "IP"])
+                .ok_or("the CSV needs an address column: Hostname, Host, Address or IP")?,
+            col(&["Port"]),
+            col(&["User", "Username", "Login"]),
         );
         let mut known = self.known();
         let mut added = 0;
@@ -284,6 +296,7 @@ impl Store {
             let group_name = get(c_group).replace('\\', "/");
             let group = if group_name.is_empty() { None } else { Some(self.group_id(&group_name)) };
             let label = get(c_label);
+            let user = get(c_user);
             let tags = get(c_tags)
                 .split([',', ';'])
                 .map(|t| t.trim().to_string())
@@ -294,6 +307,7 @@ impl Store {
                 label: if label.is_empty() { address.clone() } else { label },
                 address,
                 port,
+                user,
                 group,
                 tags,
                 ..Default::default()
@@ -436,6 +450,19 @@ mod tests {
     }
 
     #[test]
+    fn csv_import_takes_other_column_names_and_semicolons() {
+        let p = std::env::temp_dir().join(format!("cw-{}.csv", new_id()));
+        std::fs::write(&p, "\u{feff}Name;Address;User;Port;Folder\nweb;10.0.0.5;root;2222;Office/Rack\n;db.lan;;;\n").unwrap();
+        let mut s = Store::default();
+        assert_eq!(s.import_csv(p.to_str().unwrap()).unwrap(), 2);
+        let web = &s.hosts[0];
+        assert_eq!((web.label.as_str(), web.address.as_str(), web.user.as_str(), web.port), ("web", "10.0.0.5", "root", Some(2222)));
+        assert_eq!(s.groups.iter().find(|g| Some(&g.id) == web.group.as_ref()).unwrap().name, "Rack");
+        assert_eq!((s.hosts[1].label.as_str(), s.hosts[1].group.is_none()), ("db.lan", true));
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
     fn ssh_config_from_another_file_connects_with_dash_f() {
         let dir = std::env::temp_dir().join(format!("cw-sshcfg-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -487,13 +514,13 @@ mod tests {
     }
 
     #[test]
-    fn termius_csv_import_groups_and_dedup() {
+    fn csv_import_groups_and_dedup() {
         let dir = std::env::temp_dir().join(format!("cw-test-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("t.csv");
         std::fs::write(&p, "Groups,Label,Tags,Hostname/IP,Protocol,Port\nLondon,front-1,front,10.0.0.10,22,22\nCorp\\Lab,ingest,\"a, b\",10.0.0.11,22,2222\nLondon,dup,,10.0.0.10,22,22\n").unwrap();
         let mut s = Store::default();
-        assert_eq!(s.import_termius_csv(p.to_str().unwrap()).unwrap(), 2);
+        assert_eq!(s.import_csv(p.to_str().unwrap()).unwrap(), 2);
         assert_eq!(s.groups.len(), 3); // London, Corp, Corp > Lab
         assert_eq!(s.groups[2].name, "Lab");
         assert_eq!(s.groups[2].parent.as_ref(), Some(&s.groups[1].id));
@@ -501,7 +528,7 @@ mod tests {
         assert_eq!(s.hosts[1].tags, vec!["a", "b"]);
         assert_eq!(s.hosts[0].port, None);
         // importing again adds nothing
-        assert_eq!(s.import_termius_csv(p.to_str().unwrap()).unwrap(), 0);
+        assert_eq!(s.import_csv(p.to_str().unwrap()).unwrap(), 0);
         std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -16,7 +16,8 @@ pseudo-terminal, so whatever works in your terminal works here.
 - Terminal tabs (xterm.js), local shell tab (`Ctrl+Shift+T`), close with `Ctrl+Shift+W`, cycle with `Ctrl+Tab`
 - Add / edit / delete hosts; user and port are optional overrides — empty means *let `~/.ssh/config` decide*
 - Extra ssh arguments per host (e.g. `-J bastion`), with a preview of the exact command
-- Import from `~/.ssh/config` (concrete `Host` entries) and from a Termius CSV export
+- Import from `~/.ssh/config` or any other OpenSSH config file (concrete `Host` entries; hosts from another file connect with `-F`)
+- Import from CSV with a header row: an address column (`Hostname`, `Host`, `Address` or `IP`) and optional `Label`/`Name`, `Group`/`Folder` (`A/B` nests), `Port`, `User`, `Tags`; `,` or `;` separated. A Termius export works as is
 - Export hosts, groups and saved logins to one JSON file and import it on another machine (passwords stay in the OS keyring and are not exported)
 - Hosts stored as plain JSON in `~/.config/chickenwing/hosts.json` (one `.bak` kept)
 
