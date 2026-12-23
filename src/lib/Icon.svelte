@@ -1,6 +1,8 @@
 <script lang="ts">
   const paths = {
     hosts: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+    sidebar: "M4 5h16v14H4z M10 5v14",
+    pin: "M9 4h6l-1 6 4 4H6l4-4z M12 14v6",
     plus: "M12 5v14 M5 12h14",
     minimize: "M4 12h16",
     maximize: "M5 5h14v14H5z",

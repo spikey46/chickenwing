@@ -34,6 +34,21 @@
   let tabs = $state<Tab[]>([]);
   let activeTab = $state<string>("hosts");
   let customTitlebar = $state(false);
+  // left bar: pinned stays beside every tab, unpinned slides over the content and closes again
+  let pinned = $state(localStorage.getItem("sidebar") !== "unpinned");
+  let peek = $state(false); // open while unpinned
+  $effect(() => localStorage.setItem("sidebar", pinned ? "pinned" : "unpinned"));
+  const refocusTerm = () => requestAnimationFrame(() => {
+    if (activeTab !== "hosts") document.querySelector<HTMLElement>(".pane.focused:not(.hidden) textarea, .pane.single:not(.hidden) textarea")?.focus();
+  });
+  function toggleSide() {
+    if (pinned) { pinned = false; peek = false; refocusTerm(); }
+    else if (peek) closePeek();
+    else { (document.activeElement as HTMLElement | null)?.blur(); peek = true; } // keys must not reach the terminal underneath
+  }
+  function closePeek() { if (!peek) return; peek = false; refocusTerm(); }
+  function togglePin() { pinned = !pinned; peek = !pinned; if (pinned) refocusTerm(); }
+  function showGroup(id: string | null) { selectedGroup = id; activeTab = "hosts"; peek = false; }
   let selectedGroup = $state<string | null>(null); // null = all, "__none__" = ungrouped
   let query = $state("");
   let editing = $state<Host | null>(null);
@@ -566,6 +581,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (peek && e.key === "Escape" && !ctx && !gctx) { e.preventDefault(); closePeek(); return; }
     const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select, .xterm");
     if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing && !showServer) {
       if (e.key === "Escape") { sel.clear(); ctx = null; gctx = null; return; }
@@ -574,6 +590,7 @@
       if (e.key === "Enter" && sel.size && !(e.target as HTMLElement)?.closest?.(".card, button, a")) { e.preventDefault(); connectPicked(); return; }
     }
     const mod = e.ctrlKey && e.shiftKey;
+    if (mod && e.key.toLowerCase() === "l") { e.preventDefault(); toggleSide(); return; }
     if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); activeTab = "hosts"; setTimeout(() => searchEl?.focus()); }
     else if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); connect(null); }
     else if (mod && e.key.toLowerCase() === "w" && activeTab !== "hosts") {
@@ -632,7 +649,8 @@
   <!-- tab strip -->
   <header class="topbar" data-tauri-drag-region={customTitlebar ? "deep" : undefined}>
     <div class="brand">
-      <img src="/wing.png" width="30" height="30" alt="" draggable="false" />ChickenWing
+      <img src="/wing.png" width="30" height="30" alt="" draggable="false" /><span class="brand-name">ChickenWing</span>
+      <button class="side-btn" title="{pinned || peek ? 'Close' : 'Open'} the left bar (Ctrl+Shift+L)" aria-expanded={pinned || peek} onclick={toggleSide}><Icon name="sidebar" /></button>
     </div>
     <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving || importing || showServer)}>
       <button class={["tab", { active: activeTab === "hosts" }]} onclick={() => (activeTab = "hosts")}>
@@ -663,46 +681,50 @@
   </header>
 
   <main>
-    <!-- dashboard -->
-    <section class={["dash", { hidden: activeTab !== "hosts" }]}>
-      <aside class="side">
-        <div class="side-title">Groups</div>
-        <button class={["g", { sel: selectedGroup === null }]} onclick={() => (selectedGroup = null)}>
-          <Icon name="hosts" />All hosts<span class="n">{store.hosts.length}</span>
-        </button>
-        {#each tree as { g, depth } (g.id)}
-          {#if !hiddenInTree(g)}
-            <button class={["g", { sel: selectedGroup === g.id }]} title={groupPath(g.id, store.groups)} style:padding-left="{10 + depth * 14}px"
-                    onclick={() => (selectedGroup = g.id)} oncontextmenu={(e) => openGroupCtx(g.id, e)}>
-              {#if hasKids.has(g.id)}
-                <span class="caret" role="presentation"
-                      onclick={(e) => { e.stopPropagation(); if (folded.has(g.id)) folded.delete(g.id); else folded.add(g.id); }}>
-                  {folded.has(g.id) ? "▸" : "▾"}</span>
-              {:else}<span class="caret"></span>{/if}
-              <span class="sw" style:background={g.color}></span><span class="group-name">{g.name}</span><span class="n">{counts.get(g.id) ?? 0}</span>
-            </button>
-          {/if}
-        {/each}
-        {#if counts.get("__none__")}
-          <button class={["g", { sel: selectedGroup === "__none__" }]} onclick={() => (selectedGroup = "__none__")}>
-            <span class="sw" style:background="#6b7280"></span>Ungrouped<span class="n">{counts.get("__none__")}</span>
+    {#if peek && !pinned}<div class="side-shade" role="presentation" onclick={closePeek}></div>{/if}
+    <aside class={["side", { over: !pinned, hidden: !pinned && !peek }]}>
+      <div class="side-title">Groups
+        <button class={["pin", { on: pinned }]} title={pinned ? "Unpin: the bar closes when you are done with it" : "Pin: keep the bar open"} aria-pressed={pinned} onclick={togglePin}><Icon name="pin" size={13} /></button>
+      </div>
+      <button class={["g", { sel: selectedGroup === null }]} onclick={() => showGroup(null)}>
+        <Icon name="hosts" />All hosts<span class="n">{store.hosts.length}</span>
+      </button>
+      {#each tree as { g, depth } (g.id)}
+        {#if !hiddenInTree(g)}
+          <button class={["g", { sel: selectedGroup === g.id }]} title={groupPath(g.id, store.groups)} style:padding-left="{10 + depth * 14}px"
+                  onclick={() => showGroup(g.id)} oncontextmenu={(e) => openGroupCtx(g.id, e)}>
+            {#if hasKids.has(g.id)}
+              <span class="caret" role="presentation"
+                    onclick={(e) => { e.stopPropagation(); if (folded.has(g.id)) folded.delete(g.id); else folded.add(g.id); }}>
+                {folded.has(g.id) ? "▸" : "▾"}</span>
+            {:else}<span class="caret"></span>{/if}
+            <span class="sw" style:background={g.color}></span><span class="group-name">{g.name}</span><span class="n">{counts.get(g.id) ?? 0}</span>
           </button>
         {/if}
-        <button class="g add-group" onclick={() => newSubgroup(null)}><Icon name="plus" />New group</button>
-        <div class="side-foot">
-          <button class="g" onclick={() => (showLogins = true)}><Icon name="key" />Saved logins<span class="n">{store.logins.length}</span></button>
-          {#if update}
-            <button class="g update" title={update.install ? "Download, install and restart ChickenWing" : "Open the download page"}
-                    disabled={updating !== false} onclick={runUpdate}>
-              <Icon name="plus" />{updating === false ? (update.install ? "Update now" : "Update available") : `Updating${updating ? ` ${updating} %` : "…"}`}<span class="n">{update.version}</span>
-            </button>
-          {/if}
-          <button class="g" onclick={() => (showServer = true)} title={store.server ? `${store.server.email} · ${store.server.url}` : "Share hosts with a team"}>
-            <Icon name="hosts" />{store.server ? "Server" : "Connect to server"}
+      {/each}
+      {#if counts.get("__none__")}
+        <button class={["g", { sel: selectedGroup === "__none__" }]} onclick={() => showGroup("__none__")}>
+          <span class="sw" style:background="#6b7280"></span>Ungrouped<span class="n">{counts.get("__none__")}</span>
+        </button>
+      {/if}
+      <button class="g add-group" onclick={() => { peek = false; newSubgroup(null); }}><Icon name="plus" />New group</button>
+      <div class="side-foot">
+        <button class="g" onclick={() => { peek = false; showLogins = true; }}><Icon name="key" />Saved logins<span class="n">{store.logins.length}</span></button>
+        {#if update}
+          <button class="g update" title={update.install ? "Download, install and restart ChickenWing" : "Open the download page"}
+                  disabled={updating !== false} onclick={runUpdate}>
+            <Icon name="plus" />{updating === false ? (update.install ? "Update now" : "Update available") : `Updating${updating ? ` ${updating} %` : "…"}`}<span class="n">{update.version}</span>
           </button>
-          <div class="credits">System OpenSSH <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noreferrer">GPL-3.0</a></div>
-        </div>
-      </aside>
+        {/if}
+        <button class="g" onclick={() => { peek = false; showServer = true; }} title={store.server ? `${store.server.email} · ${store.server.url}` : "Share hosts with a team"}>
+          <Icon name="hosts" />{store.server ? "Server" : "Connect to server"}
+        </button>
+        <div class="credits">System OpenSSH <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noreferrer">GPL-3.0</a></div>
+      </div>
+    </aside>
+    <div class="stage">
+    <!-- dashboard -->
+    <section class={["dash", { hidden: activeTab !== "hosts" }]}>
 
       <div class={["content", { banding: !!band }]} role="presentation" bind:this={contentEl} onpointerdown={startBand}
            onclick={(e) => { if (!banded && !(e.target as HTMLElement).closest(".card, .toolbar")) sel.clear(); }}>
@@ -808,6 +830,7 @@
         {/each}
       {/if}
     </section>
+    </div>
   </main>
 </div>
 
@@ -1027,7 +1050,7 @@
   /* Editors and their backdrops must leave the window controls and drag area accessible. */
   .customTitlebar ~ :global(.sheet), .customTitlebar ~ :global(.backdrop), .customTitlebar ~ .modal-bg { top: var(--tabbar-height); }
   .brand { box-sizing: border-box; display: flex; align-items: center; gap: 9px; width: var(--sidebar-width); flex: none;
-    padding: 0 18px; border-right: 1px solid var(--line); font-size: 15px; font-weight: 700; letter-spacing: -.035em; }
+    padding: 0 10px 0 14px; border-right: 1px solid var(--line); font-size: 15px; font-weight: 700; letter-spacing: -.035em; }
   .tab { display: flex; align-items: center; gap: 8px; padding: 0 12px; background: transparent; border: 0;
     border-bottom: 2px solid transparent; color: var(--muted); white-space: nowrap; max-width: 220px; font-size: 13px; }
   .tab:hover { color: var(--text); background: var(--hover); }
@@ -1041,7 +1064,15 @@
   .x { border: 0; background: transparent; color: var(--faint); font-size: 16px; padding: 0 2px; line-height: 1; }
   .x:hover { color: var(--text); }
 
-  main { flex: 1; min-height: 0; position: relative; }
+  main { flex: 1; min-height: 0; position: relative; display: flex; }
+  .stage { flex: 1; min-width: 0; position: relative; }
+  .side.over { position: absolute; top: 0; bottom: 0; left: 0; z-index: 12; box-shadow: 8px 0 24px var(--shadow); }
+  .side-shade { position: absolute; inset: 0; z-index: 11; }
+  .side-btn, .pin { margin-left: auto; display: flex; background: transparent; border: 0; border-radius: 6px; padding: 5px; color: var(--muted); }
+  .side-btn:hover, .pin:hover { background: var(--hover2); color: var(--text); }
+  .pin { padding: 3px; }
+  .pin.on { color: var(--accent); }
+  .brand-name { overflow: hidden; white-space: nowrap; }
   .termwrap { position: absolute; inset: 0; }
   .panes { background: var(--tabbar); }
   .pane { position: absolute; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg);
@@ -1084,7 +1115,7 @@
   .dash { display: flex; height: 100%; }
   .side { box-sizing: border-box; width: var(--sidebar-width); flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--line);
     padding: 22px 10px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
-  .side-title { font-size: 10px; font-weight: 650; text-transform: uppercase; letter-spacing: .12em; color: var(--faint); padding: 4px 10px 8px; }
+  .side-title { display: flex; align-items: center; font-size: 10px; font-weight: 650; text-transform: uppercase; letter-spacing: .12em; color: var(--faint); padding: 4px 10px 8px; }
   .g { display: flex; align-items: center; gap: 10px; background: transparent; border: 0; border-radius: 7px;
     padding: 8px 10px; text-align: left; color: var(--muted); font-size: 13px; min-height: 34px; flex-shrink: 0; }
   .g:hover { background: var(--hover); color: var(--text); }
