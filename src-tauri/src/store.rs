@@ -203,10 +203,24 @@ impl Store {
             .collect()
     }
 
-    /// Concrete `Host` entries from ~/.ssh/config (wildcards and negations skipped).
-    pub fn import_ssh_config(&mut self, group_name: &str) -> Result<usize, String> {
-        let path = dirs::home_dir().ok_or("no home")?.join(".ssh").join("config");
+    /// Concrete `Host` entries from an OpenSSH config file (wildcards and negations skipped);
+    /// `None` = ~/.ssh/config. Hosts from any other file connect with `-F <file>`, because
+    /// their aliases exist only there.
+    pub fn import_ssh_config(&mut self, file: Option<&str>) -> Result<usize, String> {
+        let default = dirs::home_dir().ok_or("no home")?.join(".ssh").join("config");
+        let path = file.map(std::path::PathBuf::from).unwrap_or_else(|| default.clone());
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize()) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => a == b,
+        };
+        let (group_name, extra_args) = if same(&path, &default) {
+            ("SSH config".to_string(), Vec::new())
+        } else {
+            let abs = path.canonicalize().unwrap_or(path.clone());
+            let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            (format!("SSH config {name}"), vec!["-F".to_string(), abs.to_string_lossy().into_owned()])
+        };
         let mut known = self.known();
         let mut added = 0;
         let mut gid: Option<String> = None;
@@ -224,12 +238,13 @@ impl Store {
                 if !known.insert((name.to_lowercase(), None)) {
                     continue;
                 }
-                let g = gid.get_or_insert_with(|| self.group_id(group_name)).clone();
+                let g = gid.get_or_insert_with(|| self.group_id(&group_name)).clone();
                 self.hosts.push(Host {
                     id: new_id(),
                     label: name.to_string(),
                     address: name.to_string(),
                     group: Some(g),
+                    extra_args: extra_args.clone(),
                     ..Default::default()
                 });
                 added += 1;
@@ -418,6 +433,21 @@ mod tests {
         assert_eq!(ssh_args(&r), vec!["-p", "2222", "-l", "root", "-i", "~/.ssh/id_ed25519", "-J", "bastion", "-A", "-v", "t1"]);
         let lone = Host { address: "x".into(), group: Some("missing".into()), ..Default::default() };
         assert_eq!(ssh_args(&resolve(&lone, &[])), vec!["x"]);
+    }
+
+    #[test]
+    fn ssh_config_from_another_file_connects_with_dash_f() {
+        let dir = std::env::temp_dir().join(format!("cw-sshcfg-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("work_config");
+        std::fs::write(&p, "Host *\n  User x\nHost alpha beta\n  HostName 10.0.0.1\nHost !neg gamma\n").unwrap();
+        let mut s = Store::default();
+        assert_eq!(s.import_ssh_config(Some(p.to_str().unwrap())).unwrap(), 3);
+        let abs = p.canonicalize().unwrap().to_string_lossy().into_owned();
+        assert_eq!(ssh_args(&s.hosts[0]), vec!["-F".to_string(), abs, "alpha".into()]);
+        assert_eq!(s.groups[0].name, "SSH config work_config");
+        assert_eq!(s.import_ssh_config(Some(p.to_str().unwrap())).unwrap(), 0); // already there
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

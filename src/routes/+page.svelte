@@ -5,6 +5,7 @@
   import { SvelteSet } from "svelte/reactivity";
   import { isTauri } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { homeDir, join } from "@tauri-apps/api/path";
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { checkUpdate, type Update } from "$lib/update";
@@ -446,6 +447,16 @@
     try { const [s, n] = await api.importSshConfig(); store = s; say(`Imported ${n} hosts from ~/.ssh/config`); }
     catch (e) { say(`Import failed: ${e}`); }
   }
+  // any OpenSSH config file (no extension, so no filter); its hosts connect with -F <file>
+  async function importSshFile() {
+    importMenu = false;
+    const dir = await homeDir().then((h) => join(h, ".ssh")).catch(() => undefined);
+    const path = await openDialog({ title: "Choose an SSH config file", defaultPath: dir });
+    if (!path) return;
+    const name = (path as string).split(/[\\/]/).pop();
+    try { const [s, n] = await api.importSshConfig(path as string); store = s; say(`Imported ${n} hosts from ${name}`); }
+    catch (e) { say(`Import failed: ${e}`); }
+  }
   async function importTermius() {
     importMenu = false;
     const path = await openDialog({ filters: [{ name: "Termius CSV", extensions: ["csv"] }] });
@@ -629,6 +640,7 @@
               {#if importMenu}
                 <div class="menu">
                   <button onclick={importSsh}>From ~/.ssh/config</button>
+                  <button onclick={importSshFile}>From SSH config file…</button>
                   <button onclick={importTermius}>From Termius CSV…</button>
                   <button onclick={importBackup}>From ChickenWing backup…</button>
                   <hr />
@@ -654,6 +666,7 @@
             </div>
             <div class="setup-actions">
               <button onclick={importSsh}><Icon name="terminal" size={20} /><span>Import SSH config<small>Read hosts from <code>~/.ssh/config</code></small></span><Icon name="arrow" /></button>
+              <button onclick={importSshFile}><Icon name="file" size={20} /><span>Import another SSH config file<small>Choose any OpenSSH config; its hosts connect with <code>-F</code></small></span><Icon name="arrow" /></button>
               <button onclick={importTermius}><Icon name="file" size={20} /><span>Import Termius CSV<small>Choose an exported host file</small></span><Icon name="arrow" /></button>
               <button onclick={importBackup}><Icon name="file" size={20} /><span>Import ChickenWing backup<small>Hosts, groups and logins from an export</small></span><Icon name="arrow" /></button>
               <button onclick={addHost}><Icon name="plus" size={20} /><span>Add a host manually<small>Enter a hostname, alias or IP</small></span><Icon name="arrow" /></button>

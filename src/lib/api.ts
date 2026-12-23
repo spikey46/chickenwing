@@ -52,7 +52,8 @@ export interface Store {
 export const api = {
   load: () => invoke<Store>("load_store"),
   save: (store: Store) => invoke<void>("save_store", { store }),
-  importSshConfig: () => invoke<[Store, number]>("import_ssh_config"),
+  /** No path = ~/.ssh/config. */
+  importSshConfig: (path?: string) => invoke<[Store, number]>("import_ssh_config", { path: path ?? null }),
   importTermiusCsv: (path: string) => invoke<[Store, number]>("import_termius_csv", { path }),
   /** Writes groups, hosts and logins (no passwords) to a file; returns [hosts, logins]. */
   exportBackup: (path: string) => invoke<[number, number]>("export_backup", { path }),

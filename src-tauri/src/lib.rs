@@ -20,9 +20,9 @@ fn save_store(store: Store) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn import_ssh_config() -> Result<(Store, usize), String> {
+fn import_ssh_config(path: Option<String>) -> Result<(Store, usize), String> {
     let mut s = store::load()?;
-    let n = s.import_ssh_config("SSH config")?;
+    let n = s.import_ssh_config(path.as_deref())?;
     store::save(&s)?;
     Ok((s, n))
 }
