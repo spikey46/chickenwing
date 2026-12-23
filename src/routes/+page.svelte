@@ -908,6 +908,8 @@
   .tab-strip > .tab { min-width: 76px; }
   .tabs > .tab, .tgchip { flex: none; }
   .app:not(.customTitlebar) .topbar { padding-right: 8px; }
+  /* an undecorated window has no frame of its own: draw one, so it does not melt into a light window behind it */
+  .app.customTitlebar::after { content: ""; position: fixed; inset: 0; z-index: 1000; border: 1px solid #000; pointer-events: none; }
   /* Editors and their backdrops must leave the window controls and drag area accessible. */
   .customTitlebar ~ :global(.sheet), .customTitlebar ~ :global(.backdrop), .customTitlebar ~ .modal-bg { top: var(--tabbar-height); }
   .brand { box-sizing: border-box; display: flex; align-items: center; gap: 9px; width: var(--sidebar-width); flex: none;
