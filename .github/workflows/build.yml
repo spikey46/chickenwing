@@ -26,9 +26,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: System packages (Tauri / WebKitGTK)
+        timeout-minutes: 10
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
+          export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+          sudo -E apt-get update -q
+          sudo -E apt-get install -y -q --no-install-recommends \
             build-essential curl file pkg-config rpm \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev
