@@ -49,6 +49,48 @@
   function closePeek() { if (!peek) return; peek = false; refocusTerm(); }
   function togglePin() { pinned = !pinned; peek = !pinned; if (pinned) refocusTerm(); }
   function showGroup(id: string | null) { selectedGroup = id; activeTab = "hosts"; peek = false; }
+  // "Show hosts": groups in the left bar unfold into their hosts, to connect without leaving the terminal
+  let sideHosts = $state(localStorage.getItem("sidebar-hosts") === "1");
+  $effect(() => localStorage.setItem("sidebar-hosts", sideHosts ? "1" : "0"));
+  const opened = new SvelteSet<string>(); // groups unfolded to their hosts
+  let sideQuery = $state("");
+  let hctx = $state<{ x: number; y: number; h: Host } | null>(null);
+  const byLabel = (a: Host, b: Host) => a.label.localeCompare(b.label, undefined, { numeric: true });
+  const hostsIn = $derived.by(() => {
+    const m = new Map<string, Host[]>();
+    for (const h of store.hosts) {
+      const k = h.group ?? "__none__";
+      if (!m.has(k)) m.set(k, []);
+      m.get(k)!.push(h);
+    }
+    for (const list of m.values()) list.sort(byLabel);
+    return m;
+  });
+  const sideFound = $derived.by(() => {
+    const q = sideQuery.trim().toLowerCase();
+    if (!q) return [];
+    return store.hosts.filter((h) => [h.label, h.address, h.user, ...h.tags].some((x) => x.toLowerCase().includes(q))).sort(byLabel);
+  });
+  const flip = (set: SvelteSet<string>, id: string) => { if (set.has(id)) set.delete(id); else set.add(id); };
+  function clickGroup(id: string) {
+    if (!sideHosts) { showGroup(id); return; }
+    flip(opened, id);
+    if (opened.has(id)) folded.delete(id);
+    if (activeTab === "hosts") selectedGroup = id;
+  }
+  // the arrow folds subgroups; on a group without them it unfolds its hosts
+  const clickCaret = (id: string) => flip(hasKids.has(id) ? folded : opened, id);
+  function connectSide(h: Host, beside = false) {
+    hctx = null;
+    peek = false;
+    if (beside && activeTab !== "hosts") addPane(activeTab, h, "row");
+    else connect(h);
+  }
+  function openSideCtx(h: Host, e: MouseEvent) {
+    e.preventDefault(); e.stopPropagation();
+    ctx = null; gctx = null; tctx = null; tgctx = null;
+    hctx = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 90), h };
+  }
   let selectedGroup = $state<string | null>(null); // null = all, "__none__" = ungrouped
   let query = $state("");
   let editing = $state<Host | null>(null);
@@ -581,6 +623,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (hctx && e.key === "Escape") { hctx = null; return; }
     if (peek && e.key === "Escape" && !ctx && !gctx) { e.preventDefault(); closePeek(); return; }
     const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select, .xterm");
     if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing && !showServer) {
@@ -635,7 +678,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onKey} onclick={(e) => { ctx = null; gctx = null; tctx = null; tgctx = null; if (!(e.target instanceof Element && e.target.closest(".menu-wrap"))) importMenu = false; }} onblur={() => { ctx = null; gctx = null; tctx = null; tgctx = null; importMenu = false; }}
+<svelte:window onkeydown={onKey} onclick={(e) => { hctx = null; ctx = null; gctx = null; tctx = null; tgctx = null; if (!(e.target instanceof Element && e.target.closest(".menu-wrap"))) importMenu = false; }} onblur={() => { hctx = null; ctx = null; gctx = null; tctx = null; tgctx = null; importMenu = false; }}
   oncontextmenu={(e) => { if (!(e.target as HTMLElement)?.closest?.("input, textarea")) e.preventDefault(); }} />
 
 {#snippet chip(tg: TabGroup)}
@@ -686,26 +729,52 @@
       <div class="side-title">Groups
         <button class={["pin", { on: pinned }]} title={pinned ? "Unpin: the bar closes when you are done with it" : "Pin: keep the bar open"} aria-pressed={pinned} onclick={togglePin}><Icon name="pin" size={13} /></button>
       </div>
-      <button class={["g", { sel: selectedGroup === null }]} onclick={() => showGroup(null)}>
-        <Icon name="hosts" />All hosts<span class="n">{store.hosts.length}</span>
-      </button>
-      {#each tree as { g, depth } (g.id)}
-        {#if !hiddenInTree(g)}
-          <button class={["g", { sel: selectedGroup === g.id }]} title={groupPath(g.id, store.groups)} style:padding-left="{10 + depth * 14}px"
-                  onclick={() => showGroup(g.id)} oncontextmenu={(e) => openGroupCtx(g.id, e)}>
-            {#if hasKids.has(g.id)}
-              <span class="caret" role="presentation"
-                    onclick={(e) => { e.stopPropagation(); if (folded.has(g.id)) folded.delete(g.id); else folded.add(g.id); }}>
-                {folded.has(g.id) ? "▸" : "▾"}</span>
-            {:else}<span class="caret"></span>{/if}
-            <span class="sw" style:background={g.color}></span><span class="group-name">{g.name}</span><span class="n">{counts.get(g.id) ?? 0}</span>
-          </button>
-        {/if}
-      {/each}
-      {#if counts.get("__none__")}
-        <button class={["g", { sel: selectedGroup === "__none__" }]} onclick={() => showGroup("__none__")}>
-          <span class="sw" style:background="#6b7280"></span>Ungrouped<span class="n">{counts.get("__none__")}</span>
+      <label class="side-opt"><input type="checkbox" bind:checked={sideHosts} />Show hosts</label>
+      {#if sideHosts}
+        <input class="side-search" placeholder="Find a host…" bind:value={sideQuery} spellcheck="false" autocapitalize="off"
+               onkeydown={(e) => {
+                 if (e.key === "Enter" && sideFound.length) { connectSide(sideFound[0]); sideQuery = ""; }
+                 if (e.key === "Escape" && sideQuery) { e.stopPropagation(); sideQuery = ""; }
+               }} />
+      {/if}
+      {#if sideHosts && sideQuery.trim()}
+        {#each sideFound.slice(0, 60) as h (h.id)}
+          {@render sideHost(h, 0)}
+        {:else}
+          <div class="side-none">No hosts match</div>
+        {/each}
+        {#if sideFound.length > 60}<div class="side-none">{sideFound.length - 60} more, keep typing</div>{/if}
+      {:else}
+        <button class={["g", { sel: selectedGroup === null }]} onclick={() => showGroup(null)}>
+          <Icon name="hosts" />All hosts<span class="n">{store.hosts.length}</span>
         </button>
+        {#each tree as { g, depth } (g.id)}
+          {#if !hiddenInTree(g)}
+            <button class={["g", { sel: selectedGroup === g.id }]} title={groupPath(g.id, store.groups)} style:padding-left="{10 + depth * 14}px"
+                    onclick={() => clickGroup(g.id)} oncontextmenu={(e) => openGroupCtx(g.id, e)}>
+              {#if hasKids.has(g.id) || (sideHosts && hostsIn.has(g.id))}
+                <span class="caret" role="presentation" onclick={(e) => { e.stopPropagation(); clickCaret(g.id); }}>
+                  {(hasKids.has(g.id) ? folded.has(g.id) : !opened.has(g.id)) ? "▸" : "▾"}</span>
+              {:else}<span class="caret"></span>{/if}
+              <span class="sw" style:background={g.color}></span><span class="group-name">{g.name}</span><span class="n">{counts.get(g.id) ?? 0}</span>
+            </button>
+            {#if sideHosts && opened.has(g.id)}
+              {#each hostsIn.get(g.id) ?? [] as h (h.id)}
+                {@render sideHost(h, depth + 1)}
+              {/each}
+            {/if}
+          {/if}
+        {/each}
+        {#if counts.get("__none__")}
+          <button class={["g", { sel: selectedGroup === "__none__" }]} onclick={() => clickGroup("__none__")}>
+            <span class="sw" style:background="#6b7280"></span>Ungrouped<span class="n">{counts.get("__none__")}</span>
+          </button>
+          {#if sideHosts && opened.has("__none__")}
+            {#each hostsIn.get("__none__") ?? [] as h (h.id)}
+              {@render sideHost(h, 1)}
+            {/each}
+          {/if}
+        {/if}
       {/if}
       <button class="g add-group" onclick={() => { peek = false; newSubgroup(null); }}><Icon name="plus" />New group</button>
       <div class="side-foot">
@@ -833,6 +902,23 @@
     </div>
   </main>
 </div>
+
+{#snippet sideHost(h: Host, depth: number)}
+  <button class="g host" title="{h.label} · {h.address} · right-click to open beside" style:padding-left="{24 + depth * 14}px"
+          onclick={() => connectSide(h)} oncontextmenu={(e) => openSideCtx(h, e)}>
+    <span class={["live", { on: connectedIds.has(h.id) }]}></span><span class="group-name">{h.label}</span>
+  </button>
+{/snippet}
+
+{#if hctx}
+  <div class="ctx" role="menu" tabindex="-1" style:left="{hctx.x}px" style:top="{hctx.y}px"
+       onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && (hctx = null)}>
+    <button role="menuitem" onclick={() => connectSide(hctx!.h)}>Connect in a new tab</button>
+    {#if activeTab !== "hosts"}
+      <button role="menuitem" onclick={() => connectSide(hctx!.h, true)}>Open beside</button>
+    {/if}
+  </div>
+{/if}
 
 {#snippet paneView(t: Tab, p: Pane)}
   <div class={["pane", { focused: t.panes.length > 1 && t.focus === p.id, single: t.panes.length === 1, bc: t.broadcast, hidden: activeTab !== t.id }]} role="presentation"
@@ -1123,6 +1209,14 @@
   .sw { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
   .caret { width: 12px; flex-shrink: 0; font-size: 10px; color: var(--faint); text-align: center; }
   .caret:hover { color: var(--text); }
+  .side-opt { display: flex; align-items: center; gap: 8px; padding: 2px 10px 6px; font-size: 12px; color: var(--muted); cursor: pointer; }
+  .side-opt input { margin: 0; accent-color: var(--accent); }
+  .side-search { flex-shrink: 0; min-width: 0; margin-bottom: 4px; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text); font-size: 13px; }
+  .side-none { padding: 6px 10px; font-size: 12px; color: var(--faint); }
+  .g.host { min-height: 28px; padding-top: 5px; padding-bottom: 5px; font-size: 12px; }
+  .live { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  .live.on { background: #6fcf97; }
   .g.add-group { margin-top: 6px; color: var(--muted); }
   .n { margin-left: auto; font-size: 11px; color: var(--faint); }
   .side-foot { margin-top: auto; padding-top: 16px; }

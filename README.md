@@ -12,7 +12,7 @@ pseudo-terminal, so whatever works in your terminal works here.
 ## Features (0.3)
 
 - Host dashboard: groups in the sidebar, cards per host, colour per group
-- Left bar with the groups: open, close or pin it, also while connected (`Ctrl+Shift+L`)
+- Left bar with the groups: open, close or pin it, also while connected (`Ctrl+Shift+L`). Tick *Show hosts* to connect straight from it
 - Instant search over name, address, user, tags and group (`Ctrl+Shift+K`, `Enter` connects to the first match)
 - Terminal tabs (xterm.js), local shell tab (`Ctrl+Shift+T`), close with `Ctrl+Shift+W`, cycle with `Ctrl+Tab`
 - Add / edit / delete hosts; user and port are optional overrides — empty means *let `~/.ssh/config` decide*
