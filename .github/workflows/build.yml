@@ -60,6 +60,9 @@ jobs:
       - name: Svelte check
         run: npm run check
 
+      - name: Test release updater manifest
+        run: bash .github/scripts/test-updater-manifest.sh
+
       - name: Build (deb + rpm)
         run: npm run tauri build -- --bundles deb,rpm
 
@@ -118,7 +121,7 @@ jobs:
 
       - run: npm ci
 
-      - name: Build (universal .dmg)
+      - name: Build (universal .app and .dmg)
         run: npm run tauri build -- --target universal-apple-darwin --bundles app,dmg
 
       - uses: actions/upload-artifact@v4
@@ -138,26 +141,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
 
       - name: Updater manifest (latest.json)
-        run: |
-          set -e
-          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
-          exe=$(find dist -name '*-setup.exe' | head -1)
-          app=$(find dist -name '*.app.tar.gz' | head -1)
-          entry() { jq -n --arg url "$base/$(basename "$1")" --rawfile sig "$1.sig" '{url: $url, signature: $sig}'; }
-          platforms=$(jq -n --argjson w "$(entry "$exe")" '{"windows-x86_64": $w}')
-          if [ -n "$app" ]; then
-            platforms=$(jq --argjson m "$(entry "$app")" '. + {"darwin-aarch64": $m, "darwin-x86_64": $m}' <<<"$platforms")
-          else
-            echo "::warning::no macOS build: this release has no .dmg and macOS will not self-update to it"
-          fi
-          jq -n --arg v "${GITHUB_REF_NAME#v}" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson p "$platforms" \
-            '{version: $v, pub_date: $date, notes: "", platforms: $p}' > dist/latest.json
-          cat dist/latest.json
+        env:
+          MACOS_RESULT: ${{ needs.macos.result }}
+        run: bash .github/scripts/updater-manifest.sh dist "$MACOS_RESULT"
 
       - name: Publish release
         env:
