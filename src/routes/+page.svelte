@@ -59,7 +59,7 @@
   const hostsIn = $derived.by(() => {
     const m = new Map<string, Host[]>();
     for (const h of store.hosts) {
-      const k = h.group ?? "__none__";
+      const k = keyOf(h);
       if (!m.has(k)) m.set(k, []);
       m.get(k)!.push(h);
     }
@@ -137,14 +137,25 @@
   });
 
   const groupById = $derived(new Map(store.groups.map((g) => [g.id, g])));
-  const viewName = $derived(selectedGroup === null ? "All hosts" : selectedGroup === "__none__" ? "Ungrouped" : groupPath(selectedGroup, store.groups));
+  // with a server connected the left bar has two sources: this computer and the server
+  const keyOf = (h: Host) => h.group ?? (store.server && h.remote ? "__shared_none__" : "__none__");
+  const isShared = (h: Host) => (h.group ? !!groupById.get(h.group)?.remote : !!h.remote);
+  const NAMES: Record<string, string> = { __none__: "Ungrouped", __shared_none__: "Ungrouped on the server", __local__: "This computer", __server__: "Server" };
+  const sources = $derived(store.server
+    ? [
+        { id: "__local__", name: "This computer", remote: false as boolean | null, none: "__none__", count: store.hosts.filter((h) => !isShared(h)).length },
+        { id: "__server__", name: `Server · ${store.server.url.replace(/^https?:\/\//, "")}`, remote: true as boolean | null, none: "__shared_none__", count: store.hosts.filter(isShared).length },
+      ]
+    : [{ id: "", name: "", remote: null as boolean | null, none: "__none__", count: store.hosts.length }]);
+  $effect(() => { if (!store.server && ["__local__", "__server__", "__shared_none__"].includes(selectedGroup ?? "")) selectedGroup = null; });
+  const viewName = $derived(selectedGroup === null ? "All hosts" : NAMES[selectedGroup] ?? groupPath(selectedGroup, store.groups));
   const firstRun = $derived(!store.hosts.length && selectedGroup === null && !query.trim());
-  function addHost() { editing = newHost(selectedGroup === "__none__" ? null : selectedGroup); }
+  function addHost() { editing = newHost(selectedGroup && selectedGroup in NAMES ? null : selectedGroup); }
   const counts = $derived.by(() => {
     const c = new Map<string, number>();
-    for (const h of store.hosts) c.set(h.group ?? "__none__", (c.get(h.group ?? "__none__") ?? 0) + 1);
+    for (const h of store.hosts) c.set(keyOf(h), (c.get(keyOf(h)) ?? 0) + 1);
     // a group also counts the hosts of its subgroups
-    const total = new Map<string, number>([["__none__", c.get("__none__") ?? 0]]);
+    const total = new Map<string, number>([["__none__", c.get("__none__") ?? 0], ["__shared_none__", c.get("__shared_none__") ?? 0]]);
     for (const g of store.groups) {
       let n = 0;
       for (const id of subtree(g.id, store.groups)) n += c.get(id) ?? 0;
@@ -163,9 +174,15 @@
   };
   const visible = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    const inSel = selectedGroup && selectedGroup !== "__none__" ? subtree(selectedGroup, store.groups) : null;
+    const inSel = selectedGroup && !(selectedGroup in NAMES) ? subtree(selectedGroup, store.groups) : null;
+    const inView = (h: Host) =>
+      selectedGroup === null ? true
+      : inSel ? inSel.has(h.group ?? "")
+      : selectedGroup === "__local__" ? !isShared(h)
+      : selectedGroup === "__server__" ? isShared(h)
+      : keyOf(h) === selectedGroup;
     return store.hosts
-      .filter((h) => selectedGroup === null || (inSel ? inSel.has(h.group ?? "") : !h.group))
+      .filter(inView)
       .filter((h) =>
         !q ||
         [h.label, h.address, h.user, ...h.tags, groupPath(h.group, store.groups)]
@@ -748,33 +765,46 @@
         <button class={["g", { sel: selectedGroup === null }]} onclick={() => showGroup(null)}>
           <Icon name="hosts" />All hosts<span class="n">{store.hosts.length}</span>
         </button>
-        {#each tree as { g, depth } (g.id)}
-          {#if !hiddenInTree(g)}
-            <button class={["g", { sel: selectedGroup === g.id }]} title={groupPath(g.id, store.groups)} style:padding-left="{10 + depth * 14}px"
-                    onclick={() => clickGroup(g.id)} oncontextmenu={(e) => openGroupCtx(g.id, e)}>
-              {#if hasKids.has(g.id) || (sideHosts && hostsIn.has(g.id))}
-                <span class="caret" role="presentation" onclick={(e) => { e.stopPropagation(); clickCaret(g.id); }}>
-                  {(hasKids.has(g.id) ? folded.has(g.id) : !opened.has(g.id)) ? "▸" : "▾"}</span>
-              {:else}<span class="caret"></span>{/if}
-              <span class="sw" style:background={g.color}></span><span class="group-name">{g.name}</span><span class="n">{counts.get(g.id) ?? 0}</span>
+        {#each sources as src (src.id)}
+          {#if src.id}
+            <button class={["g", "source", { sel: selectedGroup === src.id }]} title={src.name} onclick={() => showGroup(src.id)}>
+              <span class="caret" role="presentation" onclick={(e) => { e.stopPropagation(); flip(folded, src.id); }}>{folded.has(src.id) ? "▸" : "▾"}</span>
+              <span class="group-name">{src.name}</span><span class="n">{src.count}</span>
             </button>
-            {#if sideHosts && opened.has(g.id)}
-              {#each hostsIn.get(g.id) ?? [] as h (h.id)}
-                {@render sideHost(h, depth + 1)}
-              {/each}
+          {/if}
+          {#if !src.id || !folded.has(src.id)}
+            {#each tree.filter((x) => src.remote === null || !!x.g.remote === src.remote) as { g, depth } (g.id)}
+              {#if !hiddenInTree(g)}
+                <button class={["g", { sel: selectedGroup === g.id }]} title={groupPath(g.id, store.groups)} style:padding-left="{10 + depth * 14}px"
+                        onclick={() => clickGroup(g.id)} oncontextmenu={(e) => openGroupCtx(g.id, e)}>
+                  {#if hasKids.has(g.id) || (sideHosts && hostsIn.has(g.id))}
+                    <span class="caret" role="presentation" onclick={(e) => { e.stopPropagation(); clickCaret(g.id); }}>
+                      {(hasKids.has(g.id) ? folded.has(g.id) : !opened.has(g.id)) ? "▸" : "▾"}</span>
+                  {:else}<span class="caret"></span>{/if}
+                  <span class="sw" style:background={g.color}></span><span class="group-name">{g.name}</span><span class="n">{counts.get(g.id) ?? 0}</span>
+                </button>
+                {#if sideHosts && opened.has(g.id)}
+                  {#each hostsIn.get(g.id) ?? [] as h (h.id)}
+                    {@render sideHost(h, depth + 1)}
+                  {/each}
+                {/if}
+              {/if}
+            {/each}
+            {#if counts.get(src.none)}
+              <button class={["g", { sel: selectedGroup === src.none }]} onclick={() => clickGroup(src.none)}>
+                <span class="sw" style:background="#6b7280"></span>Ungrouped<span class="n">{counts.get(src.none)}</span>
+              </button>
+              {#if sideHosts && opened.has(src.none)}
+                {#each hostsIn.get(src.none) ?? [] as h (h.id)}
+                  {@render sideHost(h, 1)}
+                {/each}
+              {/if}
+            {/if}
+            {#if src.remote && !src.count && !tree.some((x) => x.g.remote)}
+              <div class="side-none">Nothing shared with you yet. Add groups and hosts on the server's web page.</div>
             {/if}
           {/if}
         {/each}
-        {#if counts.get("__none__")}
-          <button class={["g", { sel: selectedGroup === "__none__" }]} onclick={() => clickGroup("__none__")}>
-            <span class="sw" style:background="#6b7280"></span>Ungrouped<span class="n">{counts.get("__none__")}</span>
-          </button>
-          {#if sideHosts && opened.has("__none__")}
-            {#each hostsIn.get("__none__") ?? [] as h (h.id)}
-              {@render sideHost(h, 1)}
-            {/each}
-          {/if}
-        {/if}
       {/if}
       <button class="g add-group" onclick={() => { peek = false; newSubgroup(null); }}><Icon name="plus" />New group</button>
       <div class="side-foot">
@@ -1220,6 +1250,7 @@
   .g.host { min-height: 28px; padding-top: 5px; padding-bottom: 5px; font-size: 12px; }
   .live { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
   .live.on { background: #6fcf97; }
+  .g.source { margin-top: 10px; gap: 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
   .g.add-group { margin-top: 6px; color: var(--muted); }
   .n { margin-left: auto; font-size: 11px; color: var(--faint); }
   .side-foot { margin-top: auto; padding-top: 16px; }
