@@ -27,6 +27,9 @@ pub struct Group {
     pub extra_args: Vec<String>,
     /// Comes from ChickenWing Server: read-only here, except the login.
     pub remote: bool,
+    /// shared group you may add hosts to
+    #[serde(default)]
+    pub editable: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]

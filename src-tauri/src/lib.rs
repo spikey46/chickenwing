@@ -48,6 +48,19 @@ fn server_sync() -> Result<Synced, String> {
     synced(store::load()?.server.ok_or("No server is set up")?)
 }
 
+#[tauri::command(async)]
+fn server_add_host(host: store::Host, new_group: String) -> Result<Synced, String> {
+    let link = store::load()?.server.ok_or("No server is set up")?;
+    let id = server::add_host(&link.url, &server::session()?, &host, &new_group)?;
+    // it exists on the server from here on: say so, or a retry would add it twice
+    let mut done = synced(link).map_err(|e| format!("Added on the server, but syncing failed: {e}"))?;
+    if let (Some(login), Some(h)) = (host.login, done.store.hosts.iter_mut().find(|h| h.id == id)) {
+        h.login = Some(login);
+        store::save(&done.store)?;
+    }
+    Ok(done)
+}
+
 /// Signs out and removes the shared hosts from this computer.
 #[tauri::command(async)]
 fn server_disconnect() -> Result<Store, String> {
@@ -185,6 +198,7 @@ pub fn run() {
             preview_import,
             server_connect,
             server_sync,
+            server_add_host,
             server_disconnect,
             apply_import,
             export_backup,

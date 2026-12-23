@@ -78,7 +78,7 @@ pub struct Shared {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct SharedGroup { id: i64, parent: Option<i64>, name: String, color: String, user: String, port: Option<u16>, jump: String }
+struct SharedGroup { id: i64, parent: Option<i64>, name: String, color: String, user: String, port: Option<u16>, jump: String, can_edit: bool }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -88,6 +88,30 @@ pub fn fetch(link: &ServerLink) -> Result<Shared, String> {
     let token = secrets::get(TOKEN).ok_or("Sign in to the server again")?;
     let body = answer(agent().get(format!("{}/api/sync", link.url)).header("Authorization", format!("Bearer {token}")).call())?;
     serde_json::from_value(body).map_err(|e| format!("Unexpected answer from the server: {e}"))
+}
+
+/// Creates the host on the server, in an existing shared group or in a new top-level one
+/// (administrators only). Only what the server keeps is sent: no key path, no extra arguments.
+/// Returns the id the host will have here after the next sync.
+pub fn add_host(url: &str, token: &str, host: &Host, new_group: &str) -> Result<String, String> {
+    // checked before anything is created, so a refused host does not leave an empty new group behind
+    if !word(&host.address, ":") { return Err("Address: letters, digits, . _ - : only, not starting with -".into()); }
+    if !user_ok(&host.user) { return Err("User: letters, digits, . _ - @ \\ $ only, not starting with -".into()); }
+    if !jump_ok(&host.jump) { return Err("Jump host: [user@]host[:port], comma separated".into()); }
+    let post = |path: &str, body: Value| answer(agent().post(format!("{url}/api/{path}")).header("Authorization", format!("Bearer {token}")).send_json(body));
+    let new_group = new_group.trim();
+    let group_id = if new_group.is_empty() {
+        host.group.as_deref().and_then(|g| g.strip_prefix("srv-g")).and_then(|n| n.parse::<i64>().ok()).ok_or("Pick a group on the server")?
+    } else {
+        post("groups", json!({ "name": new_group, "color": "#56ccf2" }))?["id"].as_i64().ok_or("The server did not create the group")?
+    };
+    let made = post("hosts", json!({ "group_id": group_id, "label": host.label, "address": host.address, "user": host.user,
+        "port": host.port, "jump": host.jump, "tags": host.tags, "notes": host.notes }))?;
+    Ok(format!("srv-h{}", made["id"].as_i64().ok_or("The server did not create the host")?))
+}
+
+pub fn session() -> Result<String, String> {
+    secrets::get(TOKEN).ok_or_else(|| "Sign in to the server again".into())
 }
 
 // the same rules as the server's validate.rs
@@ -122,6 +146,7 @@ pub fn apply(store: &mut Store, shared: Shared) -> (usize, usize) {
             port: g.port,
             jump: if safe { g.jump } else { String::new() },
             remote: true,
+            editable: g.can_edit,
             ..Default::default()
         });
     }

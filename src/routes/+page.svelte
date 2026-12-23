@@ -100,12 +100,16 @@
   let saves = 0;
   let showServer = $state(false);
   const SHARED = "Shared entries are managed on the server";
+  let syncing = $state(false);
   async function syncServer(quiet = false) {
+    if (syncing) return;
+    syncing = true;
     try {
       const r = await api.serverSync();
       store = r.store;
       if (!quiet) say(`Synced ${r.hosts} shared hosts${r.refused ? `, ${r.refused} unsafe entries refused` : ""}`);
     } catch (e) { say(`Sync failed: ${e}`); }
+    finally { syncing = false; }
   }
   // a newer release on GitHub, checked once at start; being offline is not an error
   let update = $state<Update | null>(null);
@@ -148,11 +152,20 @@
       ]
     : [{ id: "", name: "", remote: null as boolean | null, none: "__none__", count: store.hosts.length }]);
   $effect(() => { if (!store.server && ["__local__", "__server__", "__shared_none__"].includes(selectedGroup ?? "")) selectedGroup = null; });
-  // shared hosts are added on the server's page: a "New host" here would only make a local one
+  // looking at the server's hosts, a new host goes to the server
   const serverView = $derived(!!store.server && (selectedGroup === "__server__" || selectedGroup === "__shared_none__" || !!groupById.get(selectedGroup ?? "")?.remote));
   const viewName = $derived(selectedGroup === null ? "All hosts" : NAMES[selectedGroup] ?? groupPath(selectedGroup, store.groups));
   const firstRun = $derived(!store.hosts.length && selectedGroup === null && !query.trim());
-  function addHost() { editing = newHost(selectedGroup && selectedGroup in NAMES ? null : selectedGroup); }
+  let newToServer = $state(false);
+  let adding = false;
+  function addHost() {
+    const picked = selectedGroup && !(selectedGroup in NAMES) ? selectedGroup : null;
+    newToServer = serverView;
+    const target = serverView
+      ? (store.groups.find((g) => g.id === picked && g.editable) ?? store.groups.find((g) => g.remote && g.editable))?.id ?? "__new__"
+      : picked;
+    editing = newHost(target);
+  }
   const counts = $derived.by(() => {
     const c = new Map<string, number>();
     for (const h of store.hosts) c.set(keyOf(h), (c.get(keyOf(h)) ?? 0) + 1);
@@ -565,7 +578,15 @@
     dialog = null;
   }
 
-  function saveHost(h: Host, newGroupName: string) {
+  async function saveHost(h: Host, newGroupName: string, shared = false) {
+    if (shared) {
+      if (adding) return; // a second Enter must not add it twice
+      adding = true;
+      try { store = (await api.serverAddHost(h, newGroupName)).store; editing = null; say("Added on the server"); }
+      catch (e) { say(`${e}`); if (`${e}`.startsWith("Added")) editing = null; }
+      finally { adding = false; }
+      return;
+    }
     if (newGroupName) {
       const palette = ["#f2994a", "#56ccf2", "#6fcf97", "#bb6bd9", "#eb5757", "#f2c94c", "#2f80ed"];
       const g = newGroup(newGroupName, palette[store.groups.length % palette.length]);
@@ -769,10 +790,16 @@
         </button>
         {#each sources as src (src.id)}
           {#if src.id}
-            <button class={["g", "source", { sel: selectedGroup === src.id }]} title={src.name} onclick={() => showGroup(src.id)}>
-              <span class="caret" role="presentation" onclick={(e) => { e.stopPropagation(); flip(folded, src.id); }}>{folded.has(src.id) ? "▸" : "▾"}</span>
-              <span class="group-name">{src.name}</span><span class="n">{src.count}</span>
-            </button>
+            <div class="source-row">
+              <button class={["g", "source", { sel: selectedGroup === src.id }]} title={src.name} onclick={() => showGroup(src.id)}>
+                <span class="caret" role="presentation" onclick={(e) => { e.stopPropagation(); flip(folded, src.id); }}>{folded.has(src.id) ? "▸" : "▾"}</span>
+                <span class="group-name">{src.name}</span><span class="n">{src.count}</span>
+              </button>
+              {#if src.remote}
+                <button class={["sync", { busy: syncing }]} title="Sync now: fetch the latest hosts from the server" aria-label="Sync with the server"
+                        disabled={syncing} onclick={() => syncServer()}><Icon name="sync" size={13} /></button>
+              {/if}
+            </div>
           {/if}
           {#if !src.id || !folded.has(src.id)}
             {#each tree.filter((x) => src.remote === null || !!x.g.remote === src.remote) as { g, depth } (g.id)}
@@ -835,11 +862,7 @@
         <div class="toolbar">
           <h1 title={viewName}>{viewName}</h1>
           {#if !firstRun}
-            {#if serverView}
-              <button class="primary" title="Shared hosts are added on the server's web page, then synced" onclick={() => openUrl(store.server!.url).catch((e) => say(`${e}`))}><Icon name="plus" />Add on the server</button>
-            {:else}
-              <button class="primary" onclick={addHost}><Icon name="plus" />New host</button>
-            {/if}
+            <button class="primary" onclick={addHost}><Icon name="plus" />New host</button>
             <div class="menu-wrap" onfocusout={(e) => { if (e.relatedTarget instanceof Element && !e.currentTarget.contains(e.relatedTarget)) importMenu = false; }}
                  role="presentation" onkeydown={(e) => { if (e.key === "Escape") { importMenu = false; e.currentTarget.querySelector("button")?.focus(); } }}>
               <button class="ghost" aria-expanded={importMenu} onclick={() => (importMenu = !importMenu)}>Import / Export <Icon name="down" size={14} /></button>
@@ -988,7 +1011,8 @@
 
 {#if editing}
   {#key editing.id}
-  <HostEditor host={editing} groups={store.groups} logins={store.logins} onsave={saveHost} oncancel={() => (editing = null)}
+  <HostEditor host={editing} groups={store.groups} logins={store.logins} onsave={saveHost} toServer={newToServer}
+              isNew={!store.hosts.some((x) => x.id === editing?.id)} server={store.server ? store.server.url.replace(/^https?:\/\//, "") : null} oncancel={() => (editing = null)}
               ondelete={store.hosts.some((x) => x.id === editing?.id) ? deleteHost : null} />
   {/key}
 {/if}
@@ -1256,7 +1280,13 @@
   .g.host { min-height: 28px; padding-top: 5px; padding-bottom: 5px; font-size: 12px; }
   .live { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
   .live.on { background: #6fcf97; }
-  .g.source { margin-top: 10px; gap: 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+  .source-row { display: flex; align-items: center; gap: 2px; margin-top: 10px; }
+  .source-row .source { flex: 1; min-width: 0; }
+  .sync { display: flex; flex-shrink: 0; padding: 6px; background: transparent; border: 0; border-radius: 6px; color: var(--muted); }
+  .sync:hover { background: var(--hover2); color: var(--text); }
+  .sync.busy :global(svg) { animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .g.source { gap: 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
   .g.add-group { margin-top: 6px; color: var(--muted); }
   .n { margin-left: auto; font-size: 11px; color: var(--faint); }
   .side-foot { margin-top: auto; padding-top: 16px; }

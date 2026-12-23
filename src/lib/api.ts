@@ -18,7 +18,7 @@ export interface Synced {
 
 export interface Group {
   /** From ChickenWing Server: read-only, except the login. */
-  remote?: boolean;
+  remote?: boolean; editable?: boolean;
   id: string;
   name: string;
   color: string;
@@ -90,6 +90,7 @@ export const api = {
   save: (store: Store) => invoke<Store>("save_store", { store }),
   serverConnect: (url: string, email: string, password: string, code: string) => invoke<Synced>("server_connect", { url, email, password, code }),
   serverSync: () => invoke<Synced>("server_sync"),
+  serverAddHost: (host: Host, newGroup: string) => invoke<Synced>("server_add_host", { host, newGroup }),
   serverDisconnect: () => invoke<Store>("server_disconnect"),
   /** Hosts found in a file, nothing saved yet. ssh: no path = ~/.ssh/config; csv: any host list (a Termius export too). */
   previewImport: (kind: "ssh" | "csv", path?: string) => invoke<Candidate[]>("preview_import", { kind, path: path ?? null }),

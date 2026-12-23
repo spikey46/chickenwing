@@ -8,6 +8,9 @@
     host,
     groups,
     logins = [],
+    isNew = false,
+    server = null,
+    toServer = false,
     onsave,
     oncancel,
     ondelete,
@@ -15,7 +18,10 @@
     host: Host;
     groups: Group[];
     logins?: Login[];
-    onsave: (h: Host, newGroupName: string) => void;
+    isNew?: boolean;
+    server?: string | null; // address of the connected server
+    toServer?: boolean; // where a new host goes by default
+    onsave: (h: Host, newGroupName: string, shared: boolean) => void;
     oncancel: () => void;
     ondelete: ((h: Host) => void) | null;
   } = $props();
@@ -27,6 +33,13 @@
   let port = $state(h.port ? String(h.port) : "");
   let newGroup = $state("");
   let preview = $state("");
+  // only a new host can be sent to the server; each place offers its own groups
+  let shared = $state(untrack(() => toServer));
+  const choices = $derived(groupTree(groups).filter(({ g }) => (shared ? g.remote && g.editable : !g.remote || g.id === host.group)));
+  function moveTo(on: boolean) {
+    shared = on;
+    h.group = on ? (groups.find((g) => g.remote && g.editable)?.id ?? "__new__") : null;
+  }
   // the selected group's defaults, shown as placeholders ("inherited")
   const chain = $derived(groupChain(h.group, groups));
   // nearest group in the chain that sets a value, like the backend
@@ -55,13 +68,23 @@
       tags: tags.split(",").map((t) => t.trim()).filter(Boolean),
       extra_args: extra.split(/\s+/).filter(Boolean),
     } as Host;
-    onsave(out, h.group === "__new__" ? newGroup.trim() : "");
+    if (shared) { out.identity = ""; out.extra_args = []; } // these stay on one computer
+    onsave(out, h.group === "__new__" ? newGroup.trim() : "", shared);
   }
 </script>
 
 <div class="backdrop" role="presentation" onclick={oncancel}></div>
 <form class="sheet" onsubmit={submit}>
   <h2>{host.address ? "Edit host" : "New host"}</h2>
+
+  {#if isNew && server}
+    <label>Save to
+      <select value={shared} onchange={(e) => moveTo(e.currentTarget.value === "true")}>
+        <option value={false}>This computer</option>
+        <option value={true}>Server · {server} (shared with your team)</option>
+      </select>
+    </label>
+  {/if}
 
   {#if h.remote}<p class="shared">Shared from the server: only your login can be changed here.</p>{/if}
   <fieldset disabled={h.remote}>
@@ -88,16 +111,18 @@
     </select>
   </label>
   <fieldset disabled={h.remote}>
-  <label>Key / certificate <span class="hint">-i</span>
-    <input bind:value={h.identity} placeholder={from(grp?.identity, "(ssh config)")} />
-  </label>
+  {#if !shared}
+    <label>Key / certificate <span class="hint">-i</span>
+      <input bind:value={h.identity} placeholder={from(grp?.identity, "(ssh config)")} />
+    </label>
+  {/if}
   <label>Jump host <span class="hint">-J</span>
     <input bind:value={h.jump} placeholder={from(grp?.jump, "(none)")} />
   </label>
   <label>Group
     <select bind:value={h.group}>
-      <option value={null}>— none —</option>
-      {#each groupTree(groups) as { g, depth } (g.id)}<option value={g.id}>{"\u00a0\u00a0".repeat(depth)}{g.name}</option>{/each}
+      {#if !shared}<option value={null}>— none —</option>{/if}
+      {#each choices as { g, depth } (g.id)}<option value={g.id}>{"\u00a0\u00a0".repeat(depth)}{g.name}</option>{/each}
       <option value="__new__">+ new group…</option>
     </select>
   </label>
@@ -107,9 +132,11 @@
   <label>Tags <span class="hint">comma separated</span>
     <input bind:value={tags} placeholder="prod, db" />
   </label>
-  <label>Extra ssh arguments {#if grp?.extra_args?.length}<span class="hint">group adds: {grp.extra_args.join(" ")}</span>{/if}
-    <input bind:value={extra} placeholder="-A" />
-  </label>
+  {#if !shared}
+    <label>Extra ssh arguments {#if grp?.extra_args?.length}<span class="hint">group adds: {grp.extra_args.join(" ")}</span>{/if}
+      <input bind:value={extra} placeholder="-A" />
+    </label>
+  {/if}
   <label>Notes
     <textarea bind:value={h.notes} rows="3"></textarea>
   </label>
