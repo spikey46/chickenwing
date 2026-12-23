@@ -32,6 +32,34 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true,
+    "category": "Utility",
+    "shortDescription": "A friendly SSH host manager on top of your system OpenSSH",
+    "longDescription": "A dashboard of your servers by group, search, and terminal tabs, running your own system OpenSSH underneath.",
+    "homepage": "https://github.com/spikey46/chickenwing",
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/metainfo/si.spikey.chickenwing.metainfo.xml": "linux/si.spikey.chickenwing.metainfo.xml"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/share/metainfo/si.spikey.chickenwing.metainfo.xml": "linux/si.spikey.chickenwing.metainfo.xml"
+        }
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "PUBKEY_NOT_SET",
+      "endpoints": [
+        "https://github.com/spikey46/chickenwing/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

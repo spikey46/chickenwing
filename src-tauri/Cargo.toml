@@ -4,6 +4,8 @@ version = "0.4.3"
 description = "ChickenWing - a friendly SSH host manager on top of your system OpenSSH"
 authors = ["Matic Jovanovič <spikey.si>"]
 license = "GPL-3.0-or-later"
+homepage = "https://github.com/spikey46/chickenwing"
+repository = "https://github.com/spikey46/chickenwing"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -29,6 +31,9 @@ dirs = "6"
 csv = "1"
 parking_lot = "0.12"
 tauri-plugin-dialog = "2"
+# in-app update on Windows and macOS (signed latest.json on the GitHub release), relaunch after it
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 # saved login passwords live in the OS keyring (Linux: Secret Service = GNOME Keyring / KWallet, Windows: Credential Manager, macOS: Keychain), never in hosts.json
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native", "apple-native"] }
 

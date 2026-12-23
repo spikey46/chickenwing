@@ -41,6 +41,16 @@
   let toast = $state("");
   // a newer release on GitHub, checked once at start; being offline is not an error
   let update = $state<Update | null>(null);
+  let updating = $state<number | null | false>(false); // false = idle, null = busy (size unknown), n = percent
+  async function runUpdate() {
+    const u = update;
+    if (!u) return;
+    if (!u.install) { openUrl(u.url).catch((e) => say(`${e}`)); return; }
+    if (updating !== false) return;
+    updating = null;
+    try { await u.install((p) => (updating = p)); }
+    catch (e) { updating = false; say(`Update failed: ${e} · opening the download page`); openUrl(u.url).catch(() => {}); }
+  }
   let importMenu = $state(false);
   let searchEl: HTMLInputElement;
   // multi-select (click, Ctrl+click, Shift+click) + right-click menu
@@ -660,8 +670,9 @@
         <div class="side-foot">
           <button class="g" onclick={() => (showLogins = true)}><Icon name="key" />Saved logins<span class="n">{store.logins.length}</span></button>
           {#if update}
-            <button class="g update" title="Open the download page" onclick={() => openUrl(update!.url).catch((e) => say(`${e}`))}>
-              <Icon name="plus" />Update available<span class="n">{update.version}</span>
+            <button class="g update" title={update.install ? "Download, install and restart ChickenWing" : "Open the download page"}
+                    disabled={updating !== false} onclick={runUpdate}>
+              <Icon name="plus" />{updating === false ? (update.install ? "Update now" : "Update available") : `Updating${updating ? ` ${updating} %` : "…"}`}<span class="n">{update.version}</span>
             </button>
           {/if}
           <div class="credits">System OpenSSH <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noreferrer">GPL-3.0</a></div>
