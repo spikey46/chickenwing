@@ -19,18 +19,24 @@ fn save_store(store: Store) -> Result<(), String> {
     store::save(&store)
 }
 
+/// Hosts found in an import file, marked when they are already there; nothing is saved yet.
+/// `kind` = "ssh" (path None = ~/.ssh/config) or "csv".
 #[tauri::command]
-fn import_ssh_config(path: Option<String>) -> Result<(Store, usize), String> {
-    let mut s = store::load()?;
-    let n = s.import_ssh_config(path.as_deref())?;
-    store::save(&s)?;
-    Ok((s, n))
+fn preview_import(kind: String, path: Option<String>) -> Result<Vec<store::Candidate>, String> {
+    let mut list = match kind.as_str() {
+        "ssh" => store::parse_ssh_config(path.as_deref())?,
+        "csv" => store::parse_csv(path.as_deref().ok_or("no file")?)?,
+        _ => return Err(format!("unknown import kind {kind}")),
+    };
+    store::load()?.mark_existing(&mut list);
+    Ok(list)
 }
 
+/// Adds the hosts picked in the import preview.
 #[tauri::command]
-fn import_csv(path: String) -> Result<(Store, usize), String> {
+fn apply_import(hosts: Vec<store::Candidate>) -> Result<(Store, usize), String> {
     let mut s = store::load()?;
-    let n = s.import_csv(&path)?;
+    let n = s.add_candidates(hosts);
     store::save(&s)?;
     Ok((s, n))
 }
@@ -133,8 +139,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_store,
             save_store,
-            import_ssh_config,
-            import_csv,
+            preview_import,
+            apply_import,
             export_backup,
             import_backup,
             ssh_command,

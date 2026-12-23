@@ -203,122 +203,173 @@ impl Store {
             .collect()
     }
 
-    /// Concrete `Host` entries from an OpenSSH config file (wildcards and negations skipped);
-    /// `None` = ~/.ssh/config. Hosts from any other file connect with `-F <file>`, because
-    /// their aliases exist only there.
+    /// Concrete `Host` entries of an OpenSSH config file, added to the store; `None` = ~/.ssh/config.
+    #[cfg(test)]
     pub fn import_ssh_config(&mut self, file: Option<&str>) -> Result<usize, String> {
-        let default = dirs::home_dir().ok_or("no home")?.join(".ssh").join("config");
-        let path = file.map(std::path::PathBuf::from).unwrap_or_else(|| default.clone());
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let same = |a: &std::path::Path, b: &std::path::Path| match (a.canonicalize(), b.canonicalize()) {
-            (Ok(x), Ok(y)) => x == y,
-            _ => a == b,
-        };
-        let (group_name, extra_args) = if same(&path, &default) {
-            ("SSH config".to_string(), Vec::new())
-        } else {
-            let abs = path.canonicalize().unwrap_or(path.clone());
-            let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            (format!("SSH config {name}"), vec!["-F".to_string(), abs.to_string_lossy().into_owned()])
-        };
-        let mut known = self.known();
-        let mut added = 0;
-        let mut gid: Option<String> = None;
-        for line in text.lines() {
-            let t = line.trim();
-            let mut parts = t.splitn(2, |c: char| c.is_whitespace() || c == '=');
-            let key = parts.next().unwrap_or("");
-            if !key.eq_ignore_ascii_case("host") {
-                continue;
-            }
-            for name in parts.next().unwrap_or("").split_whitespace() {
-                if name.contains(['*', '?', '!']) {
-                    continue;
-                }
-                if !known.insert((name.to_lowercase(), None)) {
-                    continue;
-                }
-                let g = gid.get_or_insert_with(|| self.group_id(&group_name)).clone();
-                self.hosts.push(Host {
-                    id: new_id(),
-                    label: name.to_string(),
-                    address: name.to_string(),
-                    group: Some(g),
-                    extra_args: extra_args.clone(),
-                    ..Default::default()
-                });
-                added += 1;
-            }
-        }
-        Ok(added)
+        Ok(self.add_candidates(parse_ssh_config(file)?))
     }
 
-    /// A host list as CSV with a header row; only an address column is required.
-    /// Columns are matched by name, case ignored, in any order (a Termius export fits as is):
-    /// address = Hostname/IP, Hostname, Host, Address, IP · label = Label, Name, Alias ·
-    /// group = Groups, Group, Folder (`A/B` or `A\B` nests) · Port · User, Username, Login · Tags.
-    /// Separator `,` or `;` (as spreadsheets save it), whichever the header row uses more.
+    /// A CSV host list, added to the store (see [`parse_csv`]).
+    #[cfg(test)]
     pub fn import_csv(&mut self, path: &str) -> Result<usize, String> {
-        let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        let text = text.trim_start_matches('\u{feff}');
-        let first = text.lines().next().unwrap_or("");
-        let sep = if first.matches(';').count() > first.matches(',').count() { b';' } else { b',' };
-        let mut rdr = csv::ReaderBuilder::new()
-            .flexible(true)
-            .delimiter(sep)
-            .from_reader(text.as_bytes());
-        let headers = rdr.headers().map_err(|e| e.to_string())?.clone();
-        let col = |names: &[&str]| {
-            names.iter().find_map(|n| headers.iter().position(|h| h.trim().eq_ignore_ascii_case(n)))
-        };
-        let (c_group, c_label, c_tags, c_host, c_port, c_user) = (
-            col(&["Groups", "Group", "Folder"]),
-            col(&["Label", "Name", "Alias"]),
-            col(&["Tags", "Tag"]),
-            col(&["Hostname/IP", "Hostname", "Host", "Address", "IP"])
-                .ok_or("the CSV needs an address column: Hostname, Host, Address or IP")?,
-            col(&["Port"]),
-            col(&["User", "Username", "Login"]),
-        );
+        Ok(self.add_candidates(parse_csv(path)?))
+    }
+
+    /// Marks the candidates that are already in the store, or earlier in the same list.
+    pub fn mark_existing(&self, list: &mut [Candidate]) {
+        let mut known = self.known();
+        for c in list {
+            c.exists = !known.insert((c.address.to_lowercase(), c.port));
+        }
+    }
+
+    /// Adds the candidates as hosts (groups created as needed); ones already there are skipped.
+    pub fn add_candidates(&mut self, list: Vec<Candidate>) -> usize {
         let mut known = self.known();
         let mut added = 0;
-        for rec in rdr.records() {
-            let rec = rec.map_err(|e| e.to_string())?;
-            let get = |c: Option<usize>| c.and_then(|i| rec.get(i)).unwrap_or("").trim().to_string();
-            let address = get(Some(c_host));
-            if address.is_empty() {
+        for c in list {
+            let address = c.address.trim().to_string();
+            if address.is_empty() || !known.insert((address.to_lowercase(), c.port)) {
                 continue;
             }
-            let port = get(c_port).parse::<u16>().ok().filter(|p| *p != 22);
-            if !known.insert((address.to_lowercase(), port)) {
-                continue;
-            }
-            let group_name = get(c_group).replace('\\', "/");
-            let group = if group_name.is_empty() { None } else { Some(self.group_id(&group_name)) };
-            let label = get(c_label);
-            let user = get(c_user);
-            let tags = get(c_tags)
-                .split([',', ';'])
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect();
+            let path = c.group.trim().replace('\\', "/");
+            let group = if path.trim_matches('/').is_empty() { None } else { Some(self.group_id(&path)) };
+            let label = c.label.trim().to_string();
             self.hosts.push(Host {
                 id: new_id(),
                 label: if label.is_empty() { address.clone() } else { label },
                 address,
-                port,
-                user,
+                user: c.user.trim().to_string(),
+                port: c.port,
                 group,
-                tags,
+                tags: c.tags,
+                extra_args: c.extra_args,
                 ..Default::default()
             });
             added += 1;
         }
-        Ok(added)
+        added
     }
 }
 
 /// The argv for `ssh` for this host. Overrides only when set; otherwise ~/.ssh/config decides.
+/// A host found in an import file, before it is added: what the import preview lists.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Candidate {
+    pub label: String,
+    pub address: String,
+    pub user: String,
+    pub port: Option<u16>,
+    /// Group path (`A/B` nests); empty = ungrouped.
+    pub group: String,
+    pub tags: Vec<String>,
+    pub extra_args: Vec<String>,
+    /// From an ssh config, shown only: its HostName and User (ssh reads them itself).
+    pub hostname: String,
+    pub config_user: String,
+    /// Already in the store, or earlier in the same file.
+    pub exists: bool,
+}
+
+/// One host per concrete `Host` block of an OpenSSH config file (`None` = ~/.ssh/config):
+/// its first name is the alias, further names on the line (often the FQDN) are aliases of the
+/// same host. Wildcard-only blocks and `Match` blocks are skipped. Hosts from any other file
+/// than ~/.ssh/config connect with `-F <file>`, because their aliases exist only there.
+pub fn parse_ssh_config(file: Option<&str>) -> Result<Vec<Candidate>, String> {
+    let default = dirs::home_dir().ok_or("no home")?.join(".ssh").join("config");
+    let path = file.map(PathBuf::from).unwrap_or_else(|| default.clone());
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let same = match (path.canonicalize(), default.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => path == default,
+    };
+    let (group, extra_args) = if same {
+        ("SSH config".to_string(), Vec::new())
+    } else {
+        let abs = path.canonicalize().unwrap_or(path.clone());
+        let name = abs.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        (format!("SSH config {name}"), vec!["-F".to_string(), abs.to_string_lossy().into_owned()])
+    };
+    let mut out: Vec<Candidate> = Vec::new();
+    let mut cur: Option<usize> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let mut parts = t.splitn(2, |c: char| c.is_whitespace() || c == '=');
+        let key = parts.next().unwrap_or("");
+        let val = parts.next().unwrap_or("").trim().trim_start_matches('=').trim();
+        if key.eq_ignore_ascii_case("host") {
+            cur = val.split_whitespace().find(|n| !n.contains(['*', '?', '!'])).map(|n| {
+                out.push(Candidate {
+                    label: n.to_string(),
+                    address: n.to_string(),
+                    group: group.clone(),
+                    extra_args: extra_args.clone(),
+                    ..Default::default()
+                });
+                out.len() - 1
+            });
+        } else if key.eq_ignore_ascii_case("match") {
+            cur = None;
+        } else if let Some(i) = cur {
+            let v = val.trim_matches('"').to_string();
+            if key.eq_ignore_ascii_case("hostname") && out[i].hostname.is_empty() {
+                out[i].hostname = v;
+            } else if key.eq_ignore_ascii_case("user") && out[i].config_user.is_empty() {
+                out[i].config_user = v;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A host list as CSV with a header row; only an address column is required.
+/// Columns are matched by name, case ignored, in any order (a Termius export fits as is):
+/// address = Hostname/IP, Hostname, Host, Address, IP · label = Label, Name, Alias ·
+/// group = Groups, Group, Folder (`A/B` or `A\B` nests) · Port · User, Username, Login · Tags.
+/// Separator `,` or `;` (as spreadsheets save it), whichever the header row uses more.
+pub fn parse_csv(path: &str) -> Result<Vec<Candidate>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let text = text.trim_start_matches('\u{feff}');
+    let first = text.lines().next().unwrap_or("");
+    let sep = if first.matches(';').count() > first.matches(',').count() { b';' } else { b',' };
+    let mut rdr = csv::ReaderBuilder::new().flexible(true).delimiter(sep).from_reader(text.as_bytes());
+    let headers = rdr.headers().map_err(|e| e.to_string())?.clone();
+    let col = |names: &[&str]| names.iter().find_map(|n| headers.iter().position(|h| h.trim().eq_ignore_ascii_case(n)));
+    let (c_group, c_label, c_tags, c_host, c_port, c_user) = (
+        col(&["Groups", "Group", "Folder"]),
+        col(&["Label", "Name", "Alias"]),
+        col(&["Tags", "Tag"]),
+        col(&["Hostname/IP", "Hostname", "Host", "Address", "IP"])
+            .ok_or("the CSV needs an address column: Hostname, Host, Address or IP")?,
+        col(&["Port"]),
+        col(&["User", "Username", "Login"]),
+    );
+    let mut out = Vec::new();
+    for rec in rdr.records() {
+        let rec = rec.map_err(|e| e.to_string())?;
+        let get = |c: Option<usize>| c.and_then(|i| rec.get(i)).unwrap_or("").trim().to_string();
+        let address = get(Some(c_host));
+        if address.is_empty() {
+            continue;
+        }
+        let label = get(c_label);
+        out.push(Candidate {
+            label: if label.is_empty() { address.clone() } else { label },
+            port: get(c_port).parse::<u16>().ok().filter(|p| *p != 22),
+            user: get(c_user),
+            group: get(c_group).replace('\\', "/"),
+            tags: get(c_tags).split([',', ';']).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect(),
+            address,
+            ..Default::default()
+        });
+    }
+    Ok(out)
+}
+
 pub fn ssh_args(h: &Host) -> Vec<String> {
     let mut a = Vec::new();
     if let Some(p) = h.port {
@@ -467,12 +518,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cw-sshcfg-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("work_config");
-        std::fs::write(&p, "Host *\n  User x\nHost alpha beta\n  HostName 10.0.0.1\nHost !neg gamma\n").unwrap();
+        std::fs::write(&p, "Host *\n  User x\nHost alpha alpha.example.org\n  HostName alpha.example.org\n  User = bob\nHost !neg gamma\nMatch host x\n  User nobody\n").unwrap();
+        let c = parse_ssh_config(Some(p.to_str().unwrap())).unwrap();
+        assert_eq!(c.len(), 2); // one per block: the FQDN is an alias of alpha, not a second host
+        assert_eq!((c[0].hostname.as_str(), c[0].config_user.as_str()), ("alpha.example.org", "bob"));
+        assert_eq!((c[1].address.as_str(), c[1].config_user.as_str()), ("gamma", ""));
         let mut s = Store::default();
-        assert_eq!(s.import_ssh_config(Some(p.to_str().unwrap())).unwrap(), 3);
+        assert_eq!(s.import_ssh_config(Some(p.to_str().unwrap())).unwrap(), 2);
         let abs = p.canonicalize().unwrap().to_string_lossy().into_owned();
         assert_eq!(ssh_args(&s.hosts[0]), vec!["-F".to_string(), abs, "alpha".into()]);
         assert_eq!(s.groups[0].name, "SSH config work_config");
+        let mut again = parse_ssh_config(Some(p.to_str().unwrap())).unwrap();
+        s.mark_existing(&mut again);
+        assert!(again.iter().all(|c| c.exists));
         assert_eq!(s.import_ssh_config(Some(p.to_str().unwrap())).unwrap(), 0); // already there
         std::fs::remove_dir_all(&dir).unwrap();
     }

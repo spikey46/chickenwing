@@ -9,11 +9,12 @@
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { checkUpdate, type Update } from "$lib/update";
-  import { api, newHost, newGroup, effective, target, groupPath, groupTree, subtree, type Group, type Host, type Login, type Store } from "$lib/api";
+  import { api, newHost, newGroup, effective, target, groupPath, groupTree, subtree, type Candidate, type Group, type Host, type Login, type Store } from "$lib/api";
   import Terminal from "$lib/Terminal.svelte";
   import HostEditor from "$lib/HostEditor.svelte";
   import GroupEditor from "$lib/GroupEditor.svelte";
   import LoginsEditor from "$lib/LoginsEditor.svelte";
+  import ImportPreview from "$lib/ImportPreview.svelte";
   import Icon from "$lib/Icon.svelte";
   import WindowControls from "$lib/WindowControls.svelte";
   import { theme, applyTheme, toggleTheme } from "$lib/theme.svelte";
@@ -442,27 +443,31 @@
     persist();
   }
 
-  async function importSsh() {
+  // imports open a preview table first; nothing is added until it is confirmed there
+  let importing = $state<{ source: string; rows: Candidate[]; sharedGroup: boolean } | null>(null);
+  const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+  async function preview(kind: "ssh" | "csv", path: string | undefined, source: string) {
     importMenu = false;
-    try { const [s, n] = await api.importSshConfig(); store = s; say(`Imported ${n} hosts from ~/.ssh/config`); }
+    try { importing = { source, rows: await api.previewImport(kind, path), sharedGroup: kind === "ssh" }; }
     catch (e) { say(`Import failed: ${e}`); }
   }
+  const importSsh = () => preview("ssh", undefined, "~/.ssh/config");
   // any OpenSSH config file (no extension, so no filter); its hosts connect with -F <file>
   async function importSshFile() {
     importMenu = false;
     const dir = await homeDir().then((h) => join(h, ".ssh")).catch(() => undefined);
     const path = await openDialog({ title: "Choose an SSH config file", defaultPath: dir });
-    if (!path) return;
-    const name = (path as string).split(/[\\/]/).pop();
-    try { const [s, n] = await api.importSshConfig(path as string); store = s; say(`Imported ${n} hosts from ${name}`); }
-    catch (e) { say(`Import failed: ${e}`); }
+    if (path) await preview("ssh", path as string, fileName(path as string));
   }
   async function importCsv() {
     importMenu = false;
     const path = await openDialog({ title: "Choose a CSV host list", filters: [{ name: "CSV", extensions: ["csv", "txt"] }] });
-    if (!path) return;
-    const name = (path as string).split(/[\\/]/).pop();
-    try { const [s, n] = await api.importCsv(path as string); store = s; say(`Imported ${n} hosts from ${name}`); }
+    if (path) await preview("csv", path as string, fileName(path as string));
+  }
+  async function applyImport(rows: Candidate[]) {
+    const source = importing?.source ?? "";
+    importing = null;
+    try { const [s, n] = await api.applyImport(rows); store = s; say(`Imported ${n} ${n === 1 ? "host" : "hosts"} from ${source}`); }
     catch (e) { say(`Import failed: ${e}`); }
   }
 
@@ -497,7 +502,7 @@
 
   function onKey(e: KeyboardEvent) {
     const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select, .xterm");
-    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins) {
+    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing) {
       if (e.key === "Escape") { sel.clear(); ctx = null; gctx = null; return; }
       if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") { e.preventDefault(); for (const h of flat) sel.add(h.id); return; }
       if (e.key === "Delete" && sel.size) { e.preventDefault(); deletePicked(); return; }
@@ -563,7 +568,7 @@
     <div class="brand">
       <img src="/wing.png" width="30" height="30" alt="" draggable="false" />ChickenWing
     </div>
-    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving)}>
+    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving || importing)}>
       <button class={["tab", { active: activeTab === "hosts" }]} onclick={() => (activeTab = "hosts")}>
         <Icon name="hosts" size={14} />Hosts
       </button>
@@ -861,6 +866,11 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if importing}
+  <ImportPreview source={importing.source} rows={importing.rows} sharedGroup={importing.sharedGroup}
+                 onimport={applyImport} onclose={() => (importing = null)} />
 {/if}
 
 {#if showLogins}

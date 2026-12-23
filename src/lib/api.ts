@@ -18,6 +18,23 @@ export interface Group {
   extra_args: string[];
 }
 
+/** A host found in an import file, before it is added. */
+export interface Candidate {
+  label: string;
+  address: string;
+  user: string;
+  port: number | null;
+  /** Group path, "A/B" nests; empty = ungrouped. */
+  group: string;
+  tags: string[];
+  extra_args: string[];
+  /** From an ssh config, shown only. */
+  hostname: string;
+  config_user: string;
+  /** Already in the list (or earlier in the same file). */
+  exists: boolean;
+}
+
 export interface Host {
   id: string;
   label: string;
@@ -52,10 +69,10 @@ export interface Store {
 export const api = {
   load: () => invoke<Store>("load_store"),
   save: (store: Store) => invoke<void>("save_store", { store }),
-  /** No path = ~/.ssh/config. */
-  importSshConfig: (path?: string) => invoke<[Store, number]>("import_ssh_config", { path: path ?? null }),
-  /** Host list as CSV (a Termius export works too). */
-  importCsv: (path: string) => invoke<[Store, number]>("import_csv", { path }),
+  /** Hosts found in a file, nothing saved yet. ssh: no path = ~/.ssh/config; csv: any host list (a Termius export too). */
+  previewImport: (kind: "ssh" | "csv", path?: string) => invoke<Candidate[]>("preview_import", { kind, path: path ?? null }),
+  /** Adds the hosts picked in the preview. */
+  applyImport: (hosts: Candidate[]) => invoke<[Store, number]>("apply_import", { hosts }),
   /** Writes groups, hosts and logins (no passwords) to a file; returns [hosts, logins]. */
   exportBackup: (path: string) => invoke<[number, number]>("export_backup", { path }),
   /** Merges a backup file; returns [store, hosts added, logins added]. */
