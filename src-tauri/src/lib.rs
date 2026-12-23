@@ -1,0 +1,151 @@
+// ChickenWing - a friendly SSH host manager on top of your system OpenSSH.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+mod pty;
+mod secrets;
+mod store;
+
+use pty::Sessions;
+use store::Store;
+use tauri::{AppHandle, State};
+
+#[tauri::command]
+fn load_store() -> Result<Store, String> {
+    store::load()
+}
+
+#[tauri::command]
+fn save_store(store: Store) -> Result<(), String> {
+    store::save(&store)
+}
+
+#[tauri::command]
+fn import_ssh_config() -> Result<(Store, usize), String> {
+    let mut s = store::load()?;
+    let n = s.import_ssh_config("SSH config")?;
+    store::save(&s)?;
+    Ok((s, n))
+}
+
+#[tauri::command]
+fn import_termius_csv(path: String) -> Result<(Store, usize), String> {
+    let mut s = store::load()?;
+    let n = s.import_termius_csv(&path)?;
+    store::save(&s)?;
+    Ok((s, n))
+}
+
+/// Groups, hosts and logins as one JSON file. Passwords are not in it: they stay in the OS keyring.
+#[tauri::command]
+fn export_backup(path: String) -> Result<(usize, usize), String> {
+    let s = store::load()?;
+    s.export_backup(&path)?;
+    Ok((s.hosts.len(), s.logins.len()))
+}
+
+#[tauri::command]
+fn import_backup(path: String) -> Result<(Store, usize, usize), String> {
+    let mut s = store::load()?;
+    let (n, new_logins) = s.import_backup(&path)?;
+    // a backup carries no passwords: a new login has one only if this keyring already holds it
+    for l in s.logins.iter_mut().filter(|l| new_logins.contains(&l.id)) {
+        l.has_password = secrets::get(&l.id).is_some();
+    }
+    store::save(&s)?;
+    Ok((s, n, new_logins.len()))
+}
+
+/// The command line that will be run for a host, shown in the UI before connecting.
+#[tauri::command]
+fn ssh_command(host: store::Host, groups: Vec<store::Group>, logins: Vec<store::Login>) -> String {
+    let (h, pw) = store::resolve_full(&host, &groups, &logins);
+    let mut v = vec!["ssh".to_string()];
+    v.extend(store::ssh_args(&h));
+    let mut s = v.join(" ");
+    if let Some(id) = pw {
+        let name = logins.iter().find(|l| l.id == id).map(|l| l.name.as_str()).unwrap_or("?");
+        s.push_str(&format!("   # password from login \"{name}\""));
+    }
+    s
+}
+
+#[tauri::command]
+fn open_ssh(
+    app: AppHandle,
+    sessions: State<'_, Sessions>,
+    host: store::Host,
+    groups: Vec<store::Group>,
+    logins: Vec<store::Login>,
+    cols: u16,
+    rows: u16,
+) -> Result<String, String> {
+    let (h, pw) = store::resolve_full(&host, &groups, &logins);
+    let secret = pw.and_then(|id| secrets::get(&id));
+    sessions.spawn(app, "ssh", &store::ssh_args(&h), cols, rows, secret)
+}
+
+/// Store a login's password in the OS keyring. It is never read back by the UI.
+#[tauri::command]
+fn set_login_password(id: String, password: String) -> Result<(), String> {
+    secrets::set(&id, &password)
+}
+
+#[tauri::command]
+fn delete_login_password(id: String) -> Result<(), String> {
+    secrets::delete(&id)
+}
+
+#[tauri::command]
+fn open_local(app: AppHandle, sessions: State<'_, Sessions>, cols: u16, rows: u16) -> Result<String, String> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    sessions.spawn(app, &shell, &["-l".to_string()], cols, rows, None)
+}
+
+#[tauri::command]
+fn pty_write(sessions: State<'_, Sessions>, id: String, data: String) -> Result<(), String> {
+    sessions.write(&id, data.as_bytes())
+}
+
+#[tauri::command]
+fn pty_resize(sessions: State<'_, Sessions>, id: String, cols: u16, rows: u16) -> Result<(), String> {
+    sessions.resize(&id, cols, rows)
+}
+
+#[tauri::command]
+fn pty_kill(sessions: State<'_, Sessions>, id: String) -> Result<(), String> {
+    sessions.kill(&id)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let mut context = tauri::generate_context!();
+    // Linux window managers can ignore the app's theme. Use the tab strip as the title bar.
+    if cfg!(target_os = "linux") {
+        if let Some(main) = context.config_mut().app.windows.iter_mut().find(|w| w.label == "main") {
+            main.decorations = false;
+        }
+    }
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Sessions::default())
+        .invoke_handler(tauri::generate_handler![
+            load_store,
+            save_store,
+            import_ssh_config,
+            import_termius_csv,
+            export_backup,
+            import_backup,
+            ssh_command,
+            open_ssh,
+            open_local,
+            set_login_password,
+            delete_login_password,
+            pty_write,
+            pty_resize,
+            pty_kill
+        ])
+        .run(context)
+        .expect("error while running ChickenWing");
+}

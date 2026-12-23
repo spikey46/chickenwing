@@ -1,0 +1,165 @@
+// ChickenWing - typed bridge to the Rust backend.
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { invoke } from "@tauri-apps/api/core";
+
+export interface Group {
+  id: string;
+  name: string;
+  color: string;
+  /** Parent group id (subgroup); null = top level. */
+  parent: string | null;
+  /** Saved login used by the group's hosts. */
+  login: string | null;
+  /** Login defaults inherited by hosts that leave the field empty. */
+  user: string;
+  port: number | null;
+  identity: string;
+  jump: string;
+  extra_args: string[];
+}
+
+export interface Host {
+  id: string;
+  label: string;
+  address: string;
+  user: string;
+  port: number | null;
+  group: string | null;
+  tags: string[];
+  notes: string;
+  extra_args: string[];
+  identity: string;
+  jump: string;
+  login: string | null;
+}
+
+/** A saved login; the password is in the OS keyring, never here. */
+export interface Login {
+  id: string;
+  name: string;
+  user: string;
+  identity: string;
+  has_password: boolean;
+}
+
+export interface Store {
+  version: number;
+  groups: Group[];
+  hosts: Host[];
+  logins: Login[];
+}
+
+export const api = {
+  load: () => invoke<Store>("load_store"),
+  save: (store: Store) => invoke<void>("save_store", { store }),
+  importSshConfig: () => invoke<[Store, number]>("import_ssh_config"),
+  importTermiusCsv: (path: string) => invoke<[Store, number]>("import_termius_csv", { path }),
+  /** Writes groups, hosts and logins (no passwords) to a file; returns [hosts, logins]. */
+  exportBackup: (path: string) => invoke<[number, number]>("export_backup", { path }),
+  /** Merges a backup file; returns [store, hosts added, logins added]. */
+  importBackup: (path: string) => invoke<[Store, number, number]>("import_backup", { path }),
+  sshCommand: (host: Host, groups: Group[], logins: Login[]) => invoke<string>("ssh_command", { host, groups, logins }),
+  openSsh: (host: Host, groups: Group[], logins: Login[], cols: number, rows: number) =>
+    invoke<string>("open_ssh", { host, groups, logins, cols, rows }),
+  setPassword: (id: string, password: string) => invoke<void>("set_login_password", { id, password }),
+  deletePassword: (id: string) => invoke<void>("delete_login_password", { id }),
+  openLocal: (cols: number, rows: number) => invoke<string>("open_local", { cols, rows }),
+  write: (id: string, data: string) => invoke<void>("pty_write", { id, data }),
+  resize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
+  kill: (id: string) => invoke<void>("pty_kill", { id }),
+};
+
+export function newHost(group: string | null = null): Host {
+  return {
+    id: crypto.randomUUID(),
+    label: "",
+    address: "",
+    user: "",
+    port: null,
+    group,
+    tags: [],
+    notes: "",
+    extra_args: [],
+    identity: "",
+    jump: "",
+    login: null,
+  };
+}
+
+export function newLogin(): Login {
+  return { id: crypto.randomUUID(), name: "", user: "", identity: "", has_password: false };
+}
+
+export function newGroup(name: string, color: string, parent: string | null = null): Group {
+  return { id: crypto.randomUUID(), name, color, parent, login: null, user: "", port: null, identity: "", jump: "", extra_args: [] };
+}
+
+/** The group and its parents, nearest first (cycle-safe). */
+export function groupChain(id: string | null, groups: Group[]): Group[] {
+  const out: Group[] = [];
+  let cur = id;
+  while (cur) {
+    const g = groups.find((x) => x.id === cur);
+    if (!g || out.includes(g)) break;
+    out.push(g);
+    cur = g.parent;
+  }
+  return out;
+}
+/** "Acme › London" */
+export const groupPath = (id: string | null, groups: Group[]) =>
+  groupChain(id, groups).reverse().map((g) => g.name).join(" › ");
+/** The group itself plus every subgroup below it. */
+export function subtree(id: string, groups: Group[]): Set<string> {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const g of groups) if (g.parent && out.has(g.parent) && !out.has(g.id)) { out.add(g.id); grew = true; }
+  }
+  return out;
+}
+/** Groups in tree order (parents before children), with their depth. */
+export function groupTree(groups: Group[]): { g: Group; depth: number }[] {
+  const ids = new Set(groups.map((g) => g.id));
+  const kids = (p: string | null) => groups.filter((g) => (g.parent && ids.has(g.parent) ? g.parent : null) === p);
+  const out: { g: Group; depth: number }[] = [];
+  const walk = (p: string | null, d: number) => { for (const g of kids(p)) { if (out.some((x) => x.g.id === g.id)) continue; out.push({ g, depth: d }); walk(g.id, d + 1); } };
+  walk(null, 0);
+  return out;
+}
+
+/** Same rule as the backend's resolve(): empty host fields come from the group. For display. */
+export function effective(h: Host, groups: Group[], logins: Login[] = []): Host {
+  const chain = groupChain(h.group, groups);
+  const lg = (id: string | null) => (id ? logins.find((l) => l.id === id) : undefined);
+  const levels = [
+    { user: h.user, port: h.port, identity: h.identity, jump: h.jump, login: lg(h.login) },
+    ...chain.map((g) => ({ user: g.user ?? "", port: g.port ?? null, identity: g.identity ?? "", jump: g.jump ?? "", login: lg(g.login) })),
+  ];
+  const pick = (f: "user" | "identity") => {
+    for (const l of levels) { if (l[f]) return l[f]; if (l.login?.[f]) return l.login[f]; }
+    return "";
+  };
+  return {
+    ...h,
+    user: pick("user"),
+    identity: pick("identity"),
+    port: levels.find((l) => l.port != null)?.port ?? null,
+    jump: levels.find((l) => l.jump)?.jump ?? "",
+    extra_args: [...[...chain].reverse().flatMap((g) => g.extra_args ?? []), ...h.extra_args],
+  };
+}
+/** The nearest saved login of a host (own, then its groups). */
+export function loginOf(h: { login: string | null; group: string | null }, groups: Group[], logins: Login[]): { login?: Login; inherited: boolean } {
+  if (h.login) return { login: logins.find((l) => l.id === h.login), inherited: false };
+  for (const g of groupChain(h.group, groups)) if (g.login) return { login: logins.find((l) => l.id === g.login), inherited: true };
+  return { inherited: false };
+}
+
+/** Short user@host:port line for a card. Empty user/port = decided by ~/.ssh/config. */
+export function target(h: Host): string {
+  const u = h.user ? `${h.user}@` : "";
+  const p = h.port ? `:${h.port}` : "";
+  return `${u}${h.address}${p}`;
+}

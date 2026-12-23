@@ -1,0 +1,42 @@
+[package]
+name = "chickenwing"
+version = "0.4.0"
+description = "ChickenWing - a friendly SSH host manager on top of your system OpenSSH"
+authors = ["Matic Jovanovič <spikey.si>"]
+license = "GPL-3.0-or-later"
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "chickenwing_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+portable-pty = "0.9"
+uuid = { version = "1", features = ["v4"] }
+dirs = "6"
+csv = "1"
+parking_lot = "0.12"
+tauri-plugin-dialog = "2"
+# saved login passwords live in the OS keyring (Secret Service: GNOME Keyring / KWallet), never in hosts.json
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

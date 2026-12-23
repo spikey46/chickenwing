@@ -1,0 +1,142 @@
+<!-- ChickenWing - add / edit a host.
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<script lang="ts">
+  import { untrack } from "svelte";
+  import { api, effective, groupChain, groupTree, loginOf, type Group, type Host, type Login } from "./api";
+
+  let {
+    host,
+    groups,
+    logins = [],
+    onsave,
+    oncancel,
+    ondelete,
+  }: {
+    host: Host;
+    groups: Group[];
+    logins?: Login[];
+    onsave: (h: Host, newGroupName: string) => void;
+    oncancel: () => void;
+    ondelete: ((h: Host) => void) | null;
+  } = $props();
+
+  // edit a copy, taken once when the editor opens (it is re-mounted per host)
+  let h = $state<Host>(untrack(() => structuredClone($state.snapshot(host)) as Host));
+  let tags = $state(h.tags.join(", "));
+  let extra = $state(h.extra_args.join(" "));
+  let port = $state(h.port ? String(h.port) : "");
+  let newGroup = $state("");
+  let preview = $state("");
+  // the selected group's defaults, shown as placeholders ("inherited")
+  const chain = $derived(groupChain(h.group, groups));
+  // nearest group in the chain that sets a value, like the backend
+  // what the host would get if its own fields were empty (groups + logins), for the placeholders
+  const grp = $derived(effective({ ...h, user: "", port: null, identity: "", jump: "", extra_args: [] } as Host, groups, logins));
+  const inheritedLogin = $derived(loginOf({ login: null, group: h.group }, groups, logins).login);
+  const from = (v: string | number | null | undefined, fallback: string) => (v ? `${v} (from group)` : fallback);
+
+  $effect(() => {
+    const p = { ...$state.snapshot(h), port: parseInt(port) || null, extra_args: extra.split(/\s+/).filter(Boolean) } as Host;
+    if (!p.address) { preview = ""; return; }
+    api.sshCommand(p, $state.snapshot(groups) as Group[], $state.snapshot(logins) as Login[]).then((c) => (preview = c));
+  });
+
+  function submit(e: Event) {
+    e.preventDefault();
+    if (!h.address.trim()) return;
+    const out: Host = {
+      ...$state.snapshot(h),
+      label: h.label.trim() || h.address.trim(),
+      address: h.address.trim(),
+      user: h.user.trim(),
+      identity: (h.identity ?? "").trim(),
+      jump: (h.jump ?? "").trim(),
+      port: parseInt(port) || null,
+      tags: tags.split(",").map((t) => t.trim()).filter(Boolean),
+      extra_args: extra.split(/\s+/).filter(Boolean),
+    } as Host;
+    onsave(out, h.group === "__new__" ? newGroup.trim() : "");
+  }
+</script>
+
+<div class="backdrop" role="presentation" onclick={oncancel}></div>
+<form class="sheet" onsubmit={submit}>
+  <h2>{host.address ? "Edit host" : "New host"}</h2>
+
+  <label>Address <span class="hint">alias from ~/.ssh/config, hostname or IP</span>
+    <!-- svelte-ignore a11y_autofocus -->
+    <input bind:value={h.address} placeholder="web-01 or 10.0.0.5" autofocus required />
+  </label>
+  <label>Label
+    <input bind:value={h.label} placeholder="shown on the card (defaults to the address)" />
+  </label>
+  <div class="row">
+    <label>User <span class="hint">empty = group, then ssh config</span>
+      <input bind:value={h.user} placeholder={from(grp?.user, "(ssh config)")} />
+    </label>
+    <label class="narrow">Port
+      <input bind:value={port} inputmode="numeric" placeholder={grp?.port ? String(grp.port) : "22"} />
+    </label>
+  </div>
+  <label>Login <span class="hint">saved user / key / password</span>
+    <select bind:value={h.login}>
+      <option value={null}>{inheritedLogin ? `— from group: ${inheritedLogin.name} —` : "— none —"}</option>
+      {#each logins as l (l.id)}<option value={l.id}>{l.name}{l.user ? ` (${l.user})` : ""}{l.has_password ? " 🔒" : ""}</option>{/each}
+    </select>
+  </label>
+  <label>Key / certificate <span class="hint">-i</span>
+    <input bind:value={h.identity} placeholder={from(grp?.identity, "(ssh config)")} />
+  </label>
+  <label>Jump host <span class="hint">-J</span>
+    <input bind:value={h.jump} placeholder={from(grp?.jump, "(none)")} />
+  </label>
+  <label>Group
+    <select bind:value={h.group}>
+      <option value={null}>— none —</option>
+      {#each groupTree(groups) as { g, depth } (g.id)}<option value={g.id}>{"\u00a0\u00a0".repeat(depth)}{g.name}</option>{/each}
+      <option value="__new__">+ new group…</option>
+    </select>
+  </label>
+  {#if h.group === "__new__"}
+    <label>New group name <input bind:value={newGroup} required /></label>
+  {/if}
+  <label>Tags <span class="hint">comma separated</span>
+    <input bind:value={tags} placeholder="prod, db" />
+  </label>
+  <label>Extra ssh arguments {#if grp?.extra_args?.length}<span class="hint">group adds: {grp.extra_args.join(" ")}</span>{/if}
+    <input bind:value={extra} placeholder="-A" />
+  </label>
+  <label>Notes
+    <textarea bind:value={h.notes} rows="3"></textarea>
+  </label>
+
+  {#if preview}<code class="preview">$ {preview}</code>{/if}
+
+  <div class="actions">
+    {#if ondelete}
+      <button type="button" class="danger" onclick={() => ondelete?.(host)}>Delete</button>
+    {/if}
+    <span class="spacer"></span>
+    <button type="button" class="ghost" onclick={oncancel}>Cancel</button>
+    <button type="submit" class="primary">Save</button>
+  </div>
+</form>
+
+<style>
+  .backdrop { position: fixed; inset: 0; background: #0009; z-index: 10; }
+  .sheet {
+    position: fixed; z-index: 11; top: 0; right: 0; bottom: 0; width: min(440px, 100vw);
+    background: var(--panel); border-left: 1px solid var(--line); padding: 22px 24px;
+    display: flex; flex-direction: column; gap: 12px; overflow-y: auto;
+    box-shadow: -20px 0 40px var(--shadow);
+  }
+  h2 { margin: 0 0 4px; font-size: 18px; }
+  label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+  .hint { color: var(--faint); font-size: 11px; }
+  .row { display: flex; align-items: flex-end; gap: 10px; }
+  .row label { flex: 1; min-width: 0; }
+  .row .narrow { flex: 0 0 90px; }
+  .preview { font-size: 12px; background: var(--bg); padding: 8px 10px; border-radius: 6px; color: var(--accent); word-break: break-all; }
+  .actions { display: flex; gap: 8px; margin-top: auto; padding-top: 10px; }
+  .spacer { flex: 1; }
+</style>

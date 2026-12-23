@@ -1,0 +1,1010 @@
+<!-- ChickenWing - main window: host dashboard + terminal tabs.
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import { isTauri } from "@tauri-apps/api/core";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import { api, newHost, newGroup, effective, target, groupPath, groupTree, subtree, type Group, type Host, type Login, type Store } from "$lib/api";
+  import Terminal from "$lib/Terminal.svelte";
+  import HostEditor from "$lib/HostEditor.svelte";
+  import GroupEditor from "$lib/GroupEditor.svelte";
+  import LoginsEditor from "$lib/LoginsEditor.svelte";
+  import Icon from "$lib/Icon.svelte";
+  import WindowControls from "$lib/WindowControls.svelte";
+  import { theme, applyTheme, toggleTheme } from "$lib/theme.svelte";
+  import { grid, leaf, split, remove, setRatio, measure, type Node, type Dir } from "$lib/layout";
+
+  // a tab holds one or more panes; a tab with several panes is a "Coop"
+  type Pane = { id: string; host: Host | null; ended: boolean };
+  type Tab = { id: string; title: string; color: string; panes: Pane[]; focus: string; renamed: boolean;
+               layout: Node; groupId: string | null; broadcast: boolean };
+  // tab groups: several tabs opened together, shown under one coloured chip
+  type TabGroup = { id: string; name: string; color: string; collapsed: boolean };
+  let tabGroups = $state<TabGroup[]>([]);
+  let tgctx = $state<{ x: number; y: number; gid: string } | null>(null);
+
+  let store = $state<Store>({ version: 2, groups: [], hosts: [], logins: [] });
+  let tabs = $state<Tab[]>([]);
+  let activeTab = $state<string>("hosts");
+  let customTitlebar = $state(false);
+  let selectedGroup = $state<string | null>(null); // null = all, "__none__" = ungrouped
+  let query = $state("");
+  let editing = $state<Host | null>(null);
+  let editingGroup = $state<Group | null>(null);
+  let showLogins = $state(false);
+  let toast = $state("");
+  let importMenu = $state(false);
+  let searchEl: HTMLInputElement;
+  // multi-select (click, Ctrl+click, Shift+click) + right-click menu
+  const sel = new SvelteSet<string>();
+  let anchor: string | null = null;
+  let ctx = $state<{ x: number; y: number } | null>(null);
+  let undo = $state<Store | null>(null); // store before the last delete
+  let gctx = $state<{ x: number; y: number; gid: string } | null>(null);
+  let tctx = $state<{ x: number; y: number; tid: string } | null>(null);
+  let dialog = $state<{ kind: "add" | "rename"; tid: string; text: string } | null>(null);
+  let moving = $state<string[] | null>(null); // host ids being moved to another group
+  const dialogHosts = $derived.by(() => {
+    if (dialog?.kind !== "add") return [];
+    const q = dialog.text.trim().toLowerCase();
+    return store.hosts.filter((h) => !q || [h.label, h.address, ...h.tags].some((x) => x.toLowerCase().includes(q))).slice(0, 40);
+  });
+
+  const groupById = $derived(new Map(store.groups.map((g) => [g.id, g])));
+  const viewName = $derived(selectedGroup === null ? "All hosts" : selectedGroup === "__none__" ? "Ungrouped" : groupPath(selectedGroup, store.groups));
+  const firstRun = $derived(!store.hosts.length && selectedGroup === null && !query.trim());
+  function addHost() { editing = newHost(selectedGroup === "__none__" ? null : selectedGroup); }
+  const counts = $derived.by(() => {
+    const c = new Map<string, number>();
+    for (const h of store.hosts) c.set(h.group ?? "__none__", (c.get(h.group ?? "__none__") ?? 0) + 1);
+    // a group also counts the hosts of its subgroups
+    const total = new Map<string, number>([["__none__", c.get("__none__") ?? 0]]);
+    for (const g of store.groups) {
+      let n = 0;
+      for (const id of subtree(g.id, store.groups)) n += c.get(id) ?? 0;
+      total.set(g.id, n);
+    }
+    return total;
+  });
+  const gn = $derived(gctx ? counts.get(gctx.gid) ?? 0 : 0);
+  const tree = $derived(groupTree(store.groups));
+  const hasKids = $derived(new Set(store.groups.map((g) => g.parent).filter(Boolean) as string[]));
+  const folded = new SvelteSet<string>(); // collapsed in the sidebar
+  const hiddenInTree = (g: Group) => {
+    let p = g.parent;
+    while (p) { if (folded.has(p)) return true; p = groupById.get(p)?.parent ?? null; }
+    return false;
+  };
+  const visible = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    const inSel = selectedGroup && selectedGroup !== "__none__" ? subtree(selectedGroup, store.groups) : null;
+    return store.hosts
+      .filter((h) => selectedGroup === null || (inSel ? inSel.has(h.group ?? "") : !h.group))
+      .filter((h) =>
+        !q ||
+        [h.label, h.address, h.user, ...h.tags, groupPath(h.group, store.groups)]
+          .some((s) => s.toLowerCase().includes(q)),
+      );
+  });
+  // when searching or showing all: sections per group
+  const sections = $derived.by(() => {
+    const m = new Map<string, Host[]>();
+    for (const h of visible) {
+      const k = h.group ?? "__none__";
+      if (!m.has(k)) m.set(k, []);
+      m.get(k)!.push(h);
+    }
+    const order = [...tree.map((x) => x.g.id), "__none__"];
+    return order.filter((k) => m.has(k)).map((k) => ({
+      id: k,
+      name: k === "__none__" ? "Ungrouped" : groupPath(k, store.groups),
+      color: k === "__none__" ? "#6b7280" : groupById.get(k)?.color ?? "#6b7280",
+      hosts: m.get(k)!.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })),
+    }));
+  });
+
+  // hosts with a live terminal tab
+  const connectedIds = $derived(new Set(tabs.flatMap((t) => t.panes).filter((p) => !p.ended && p.host).map((p) => p.host!.id)));
+  const flat = $derived(sections.flatMap((s) => s.hosts));
+  const picked = $derived(flat.filter((h) => sel.has(h.id)));
+
+  function clickCard(h: Host, e: MouseEvent) {
+    ctx = null;
+    if (e.ctrlKey || e.metaKey) {
+      if (sel.has(h.id)) sel.delete(h.id); else sel.add(h.id);
+      anchor = h.id;
+    } else if (e.shiftKey && anchor) {
+      const a = flat.findIndex((x) => x.id === anchor), b = flat.findIndex((x) => x.id === h.id);
+      if (a < 0 || b < 0) { sel.clear(); sel.add(h.id); anchor = h.id; return; }
+      sel.clear();
+      for (const x of flat.slice(Math.min(a, b), Math.max(a, b) + 1)) sel.add(x.id);
+    } else {
+      sel.clear(); sel.add(h.id); anchor = h.id;
+    }
+  }
+  function openCtx(h: Host, e: MouseEvent) {
+    e.preventDefault();
+    if (!sel.has(h.id)) { sel.clear(); sel.add(h.id); anchor = h.id; }
+    ctx = { x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 180) };
+  }
+  function connectPicked() { ctx = null; for (const h of picked) connect(h); }
+  function movePicked() { ctx = null; if (picked.length) moving = picked.map((h) => h.id); }
+  function moveTo(gid: string | null) {
+    if (!moving) return;
+    const ids = new Set(moving);
+    const before = $state.snapshot(store) as Store;
+    for (const h of store.hosts) if (ids.has(h.id)) h.group = gid;
+    moving = null;
+    persist();
+    undo = before;
+    say(`Moved ${ids.size} host${ids.size > 1 ? "s" : ""} to ${gid ? groupPath(gid, store.groups) : "Ungrouped"}`);
+  }
+  function coopPicked() { ctx = null; if (picked.length) openTab(picked); }
+  function tabGroupPicked() {
+    ctx = null;
+    if (!picked.length) return;
+    const gids = new Set(picked.map((h) => h.group ?? ""));
+    const g0 = gids.size === 1 ? groupById.get([...gids][0]) : undefined;
+    const tg: TabGroup = { id: crypto.randomUUID(), name: g0 ? g0.name : `${picked.length} hosts`, color: g0?.color ?? "#f2994a", collapsed: false };
+    tabGroups.push(tg);
+    const first = tabs.length;
+    for (const h of picked) openTab([h], tg.id);
+    activeTab = tabs[first].id;
+  }
+  function editPicked() { ctx = null; if (picked.length === 1) editing = picked[0]; }
+  function duplicatePicked() {
+    ctx = null;
+    const copies: Host[] = [];
+    for (const h of picked) {
+      const c = { ...($state.snapshot(h) as Host), id: crypto.randomUUID(), label: `${h.label} (copy)` };
+      store.hosts.splice(store.hosts.findIndex((x) => x.id === h.id) + 1, 0, c);
+      copies.push(c);
+    }
+    sel.clear(); for (const c of copies) sel.add(c.id);
+    persist();
+    say(copies.length === 1 ? `Duplicated ${copies[0].label}` : `Duplicated ${copies.length} hosts`);
+  }
+  function deletePicked() {
+    ctx = null;
+    if (!picked.length) return;
+    const ids = new Set(picked.map((h) => h.id));
+    const before = $state.snapshot(store) as Store;
+    const n = ids.size, first = picked[0].label;
+    store.hosts = store.hosts.filter((h) => !ids.has(h.id));
+    sel.clear();
+    persist();
+    undo = before;
+    say(n === 1 ? `Deleted ${first}` : `Deleted ${n} hosts`);
+  }
+  function undoDelete() {
+    if (!undo) return;
+    store = undo;
+    undo = null; toast = "";
+    persist();
+  }
+
+  function openGroupCtx(gid: string, e: MouseEvent) {
+    e.preventDefault();
+    ctx = null;
+    gctx = { x: Math.min(e.clientX, window.innerWidth - 260), y: Math.min(e.clientY, window.innerHeight - 120), gid };
+  }
+  function saveLogins(ls: Login[]) {
+    const ids = new Set(ls.map((l) => l.id));
+    // a deleted login is unpicked everywhere
+    for (const g of store.groups) if (g.login && !ids.has(g.login)) g.login = null;
+    for (const h of store.hosts) if (h.login && !ids.has(h.login)) h.login = null;
+    store.logins = ls;
+    persist();
+  }
+  const loginUsage = (id: string) =>
+    store.groups.filter((g) => g.login === id).length + store.hosts.filter((h) => h.login === id).length;
+
+  function editGroup() {
+    if (!gctx) return;
+    editingGroup = groupById.get(gctx.gid) ?? null;
+    gctx = null;
+  }
+  function newSubgroup(parent: string | null) {
+    gctx = null;
+    editingGroup = newGroup("", parent ? groupById.get(parent)?.color ?? "#f2994a" : "#f2994a", parent);
+  }
+  function saveGroup(g: Group) {
+    const i = store.groups.findIndex((x) => x.id === g.id);
+    if (i >= 0) store.groups[i] = g; else store.groups.push(g);
+    editingGroup = null;
+    persist();
+    say(`Saved group ${g.name}`);
+  }
+
+  function deleteGroup(withHosts: boolean) {
+    if (!gctx) return;
+    const gid = gctx.gid;
+    gctx = null;
+    const g = groupById.get(gid);
+    const before = $state.snapshot(store) as Store;
+    const all = subtree(gid, store.groups);
+    const n = store.hosts.filter((h) => all.has(h.group ?? "")).length;
+    if (withHosts) {
+      // the group, its subgroups and all their hosts
+      store.hosts = store.hosts.filter((h) => !all.has(h.group ?? ""));
+      store.groups = store.groups.filter((x) => !all.has(x.id));
+    } else {
+      // hosts and subgroups move up one level
+      for (const h of store.hosts) if (h.group === gid) h.group = g?.parent ?? null;
+      for (const x of store.groups) if (x.parent === gid) x.parent = g?.parent ?? null;
+      store.groups = store.groups.filter((x) => x.id !== gid);
+    }
+    if (selectedGroup && !store.groups.some((x) => x.id === selectedGroup)) selectedGroup = null;
+    persist();
+    undo = before;
+    say(withHosts ? `Deleted ${g?.name} and ${n} hosts` : `Deleted group ${g?.name} (its hosts moved up)`);
+  }
+
+  function say(msg: string) {
+    toast = msg;
+    setTimeout(() => { if (toast === msg) { toast = ""; undo = null; } }, 6000);
+  }
+
+  async function persist() {
+    try { await api.save($state.snapshot(store) as Store); } catch (e) { say(`Save failed: ${e}`); }
+  }
+
+  const colorOf = (h: Host | null) => (h ? groupById.get(h.group ?? "")?.color ?? "#6b7280" : "#6b7280");
+  const pane = (h: Host | null): Pane => ({ id: crypto.randomUUID(), host: h ? ($state.snapshot(h) as Host) : null, ended: false });
+  function retitle(t: Tab) {
+    if (t.renamed) return;
+    t.title = t.panes.length === 1 ? (t.panes[0].host?.label ?? "Local") : `Coop · ${t.panes.length}`;
+    t.color = t.panes.length === 1 ? colorOf(t.panes[0].host) : "#f2994a";
+  }
+  function openTab(hosts: (Host | null)[], groupId: string | null = null) {
+    const panes = hosts.map(pane);
+    const t: Tab = { id: crypto.randomUUID(), title: "", color: "", panes, focus: panes[0].id, renamed: false,
+                     layout: panes.length === 1 ? leaf(panes[0].id) : grid(panes.map((p) => p.id)), groupId, broadcast: false };
+    retitle(t);
+    tabs.push(t);
+    activeTab = t.id;
+  }
+  function connect(h: Host | null) { openTab([h]); }
+
+  function closeTab(id: string) {
+    const i = tabs.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    tabs.splice(i, 1);
+    if (activeTab === id) activeTab = tabs[i]?.id ?? tabs[i - 1]?.id ?? "hosts";
+    tabGroups = tabGroups.filter((g) => tabs.some((t) => t.groupId === g.id));
+  }
+  function closePane(tid: string, pid: string) {
+    const t = tabs.find((x) => x.id === tid);
+    if (!t) return;
+    if (t.panes.length <= 1) return closeTab(tid);
+    const i = t.panes.findIndex((p) => p.id === pid);
+    t.panes.splice(i, 1);
+    t.layout = remove(t.layout, pid) ?? leaf(t.panes[0].id);
+    if (t.focus === pid) t.focus = (t.panes[i] ?? t.panes[i - 1]).id;
+    retitle(t);
+  }
+  /** New pane next to the focused one: dir "row" = split right, "col" = split down. */
+  function addPane(tid: string, h: Host | null, dir: Dir = "row") {
+    const t = tabs.find((x) => x.id === tid);
+    if (!t) return;
+    const p = pane(h);
+    t.panes.push(p);
+    t.layout = split(t.layout, t.focus, p.id, dir);
+    t.focus = p.id;
+    retitle(t);
+    activeTab = tid;
+  }
+  const focusedHost = (t: Tab) => t.panes.find((p) => p.id === t.focus)?.host ?? t.panes[0].host;
+
+  // dragging a divider between panes
+  function dragDivider(t: Tab, d: { node: string; dir: Dir; area: { x: number; y: number; w: number; h: number } }, e: PointerEvent) {
+    e.preventDefault();
+    const box = (e.currentTarget as HTMLElement).parentElement!.getBoundingClientRect();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const r = d.dir === "row"
+        ? ((ev.clientX - box.left) / box.width - d.area.x) / d.area.w
+        : ((ev.clientY - box.top) / box.height - d.area.y) / d.area.h;
+      t.layout = setRatio(t.layout, d.node, r);
+    };
+    const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+  }
+  const pct = (v: number) => `${(v * 100).toFixed(4)}%`;
+  const layouts = $derived(new Map(tabs.map((t) => [t.id, measure(t.layout)])));
+  const full = { x: 0, y: 0, w: 1, h: 1 };
+  const rectOf = (t: Tab, p: Pane) => layouts.get(t.id)?.panes.get(p.id) ?? full;
+
+  // tab-group chip menu
+  function openTabGroupCtx(gid: string, e: MouseEvent) {
+    e.preventDefault();
+    ctx = null; gctx = null; tctx = null;
+    tgctx = { x: Math.min(e.clientX, window.innerWidth - 220), y: e.clientY, gid };
+  }
+  function tabGroupAction(a: "close" | "ungroup") {
+    if (!tgctx) return;
+    const gid = tgctx.gid;
+    tgctx = null;
+    if (a === "ungroup") for (const t of tabs) { if (t.groupId === gid) t.groupId = null; }
+    else for (const t of tabs.filter((x) => x.groupId === gid)) closeTab(t.id);
+    tabGroups = tabGroups.filter((g) => g.id !== gid);
+  }
+
+  // tab right-click menu
+  function openTabCtx(tid: string, e: MouseEvent) {
+    e.preventDefault();
+    ctx = null; gctx = null;
+    tctx = { x: Math.min(e.clientX, window.innerWidth - 230), y: Math.min(e.clientY, window.innerHeight - 260), tid };
+  }
+  const tctxTab = $derived(tctx ? tabs.find((t) => t.id === tctx!.tid) ?? null : null);
+  function toggleBroadcast(t: Tab) {
+    t.broadcast = !t.broadcast;
+    say(t.broadcast ? `Cluck to all: typing goes to all ${t.panes.length} panes` : "Cluck to all off");
+  }
+  const tgOf = (t: Tab) => (t.groupId ? tabGroups.find((g) => g.id === t.groupId) : undefined);
+
+  function tabAction(a: "dup" | "right" | "down" | "add" | "rename" | "others" | "close" | "broadcast") {
+    const t = tctxTab;
+    tctx = null;
+    if (!t) return;
+    if (a === "dup") openTab(t.panes.map((p) => p.host), t.groupId);
+    else if (a === "right" || a === "down") addPane(t.id, focusedHost(t), a === "right" ? "row" : "col");
+    else if (a === "add") dialog = { kind: "add", tid: t.id, text: "" };
+    else if (a === "broadcast") toggleBroadcast(t);
+    else if (a === "rename") dialog = { kind: "rename", tid: t.id, text: t.title };
+    else if (a === "others") {
+      tabs = tabs.filter((x) => x.id === t.id); activeTab = t.id;
+      tabGroups = tabGroups.filter((g) => g.id === t.groupId);
+    }
+    else closeTab(t.id);
+  }
+  function dialogPick(h: Host) {
+    if (!dialog) return;
+    addPane(dialog.tid, h);
+    dialog = null;
+  }
+  function dialogRename() {
+    if (!dialog) return;
+    const t = tabs.find((x) => x.id === dialog!.tid);
+    const name = dialog.text.trim();
+    if (t) { if (name) { t.title = name; t.renamed = true; } else { t.renamed = false; retitle(t); } }
+    dialog = null;
+  }
+
+  function saveHost(h: Host, newGroupName: string) {
+    if (newGroupName) {
+      const palette = ["#f2994a", "#56ccf2", "#6fcf97", "#bb6bd9", "#eb5757", "#f2c94c", "#2f80ed"];
+      const g = newGroup(newGroupName, palette[store.groups.length % palette.length]);
+      store.groups.push(g);
+      h.group = g.id;
+    }
+    const i = store.hosts.findIndex((x) => x.id === h.id);
+    if (i >= 0) store.hosts[i] = h; else store.hosts.push(h);
+    editing = null;
+    persist();
+  }
+
+  function deleteHost(h: Host) {
+    store.hosts = store.hosts.filter((x) => x.id !== h.id);
+    editing = null;
+    persist();
+  }
+
+  async function importSsh() {
+    importMenu = false;
+    try { const [s, n] = await api.importSshConfig(); store = s; say(`Imported ${n} hosts from ~/.ssh/config`); }
+    catch (e) { say(`Import failed: ${e}`); }
+  }
+  async function importTermius() {
+    importMenu = false;
+    const path = await openDialog({ filters: [{ name: "Termius CSV", extensions: ["csv"] }] });
+    if (!path) return;
+    try { const [s, n] = await api.importTermiusCsv(path as string); store = s; say(`Imported ${n} hosts from Termius`); }
+    catch (e) { say(`Import failed: ${e}`); }
+  }
+
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  async function importBackup() {
+    importMenu = false;
+    const path = await openDialog({ filters: [{ name: "ChickenWing backup", extensions: ["json"] }] });
+    if (!path) return;
+    try {
+      const [s, n, l] = await api.importBackup(path as string);
+      store = s;
+      say(`Imported ${plural(n, "host")} and ${plural(l, "login")}${l ? " (passwords are not in a backup: set them again in Saved logins)" : ""}`);
+    } catch (e) { say(`Import failed: ${e}`); }
+  }
+  async function exportBackup() {
+    importMenu = false;
+    const path = await saveDialog({
+      defaultPath: `chickenwing-${new Date().toISOString().slice(0, 10)}.json`,
+      filters: [{ name: "ChickenWing backup", extensions: ["json"] }],
+    });
+    if (!path) return;
+    try {
+      const [n, l] = await api.exportBackup(path);
+      say(`Exported ${plural(n, "host")} and ${plural(l, "login")} (without passwords)`);
+    } catch (e) { say(`Export failed: ${e}`); }
+  }
+
+  function initials(s: string) {
+    const p = s.replace(/[^a-zA-Z0-9 -]/g, "").split(/[\s-]+/).filter(Boolean);
+    return ((p[0]?.[0] ?? "?") + (p[1]?.[0] ?? p[0]?.[1] ?? "")).toUpperCase();
+  }
+
+  function onKey(e: KeyboardEvent) {
+    const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select, .xterm");
+    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins) {
+      if (e.key === "Escape") { sel.clear(); ctx = null; gctx = null; return; }
+      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") { e.preventDefault(); for (const h of flat) sel.add(h.id); return; }
+      if (e.key === "Delete" && sel.size) { e.preventDefault(); deletePicked(); return; }
+      if (e.key === "Enter" && sel.size && !(e.target as HTMLElement)?.closest?.(".card, button, a")) { e.preventDefault(); connectPicked(); return; }
+    }
+    const mod = e.ctrlKey && e.shiftKey;
+    if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); activeTab = "hosts"; setTimeout(() => searchEl?.focus()); }
+    else if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); connect(null); }
+    else if (mod && e.key.toLowerCase() === "w" && activeTab !== "hosts") {
+      e.preventDefault();
+      const t = tabs.find((x) => x.id === activeTab);
+      if (t) closePane(t.id, t.focus);
+    }
+    else if (mod && ["d", "s"].includes(e.key.toLowerCase()) && activeTab !== "hosts") {
+      e.preventDefault();
+      const t = tabs.find((x) => x.id === activeTab);
+      if (t) addPane(t.id, focusedHost(t), e.key.toLowerCase() === "d" ? "row" : "col");
+    }
+    else if (mod && e.key.toLowerCase() === "b" && activeTab !== "hosts") {
+      e.preventDefault();
+      const t = tabs.find((x) => x.id === activeTab);
+      if (t && t.panes.length > 1) toggleBroadcast(t);
+    }
+    else if (e.ctrlKey && e.key === "Tab") {
+      e.preventDefault();
+      const ids = ["hosts", ...tabs.map((t) => t.id)];
+      const i = ids.indexOf(activeTab);
+      activeTab = ids[(i + (e.shiftKey ? -1 : 1) + ids.length) % ids.length];
+    }
+  }
+
+  function revealTab(el: HTMLElement) {
+    // Reveal the active tab on selection and when the window gets narrower.
+    const observer = new ResizeObserver(() => el.scrollIntoView({ block: "nearest", inline: "nearest" }));
+    observer.observe(el.parentElement!);
+    return () => observer.disconnect();
+  }
+
+  onMount(async () => {
+    applyTheme();
+    if (isTauri()) {
+      getCurrentWindow().isDecorated().then((decorated) => (customTitlebar = !decorated))
+        .catch((e) => say(`Could not detect window decorations: ${e}`));
+    }
+    try { store = await api.load(); } catch (e) { say(`${e}`); }
+  });
+</script>
+
+<svelte:window onkeydown={onKey} onclick={(e) => { ctx = null; gctx = null; tctx = null; tgctx = null; if (!(e.target instanceof Element && e.target.closest(".menu-wrap"))) importMenu = false; }} onblur={() => { ctx = null; gctx = null; tctx = null; tgctx = null; importMenu = false; }}
+  oncontextmenu={(e) => { if (!(e.target as HTMLElement)?.closest?.("input, textarea")) e.preventDefault(); }} />
+
+{#snippet chip(tg: TabGroup)}
+  <button class="tgchip" style:--tg={tg.color} title="Click to {tg.collapsed ? 'expand' : 'collapse'} · right-click for more"
+          onclick={() => (tg.collapsed = !tg.collapsed)} oncontextmenu={(e) => openTabGroupCtx(tg.id, e)}>
+    {tg.name}<span class="n">{tabs.filter((x) => x.groupId === tg.id).length}</span>
+  </button>
+{/snippet}
+
+<div class={["app", { customTitlebar }]}>
+  <!-- tab strip -->
+  <header class="topbar" data-tauri-drag-region={customTitlebar ? "deep" : undefined}>
+    <div class="brand">
+      <img src="/wing.png" width="30" height="30" alt="" draggable="false" />ChickenWing
+    </div>
+    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving)}>
+      <button class={["tab", { active: activeTab === "hosts" }]} onclick={() => (activeTab = "hosts")}>
+        <Icon name="hosts" size={14} />Hosts
+      </button>
+      <div class="tab-strip" data-tauri-drag-region="false">
+        {#each tabs as t, i (t.id)}
+          {#if tgOf(t) && tabs[i - 1]?.groupId !== t.groupId}
+            {@render chip(tgOf(t)!)}
+          {/if}
+          {#if !tgOf(t)?.collapsed}
+            <div class={["tab", { active: activeTab === t.id, ended: t.panes.every((p) => p.ended), grouped: !!tgOf(t) }]}
+                 style:--tg={tgOf(t)?.color} role="tab" tabindex="0" {@attach activeTab === t.id ? revealTab : undefined}
+                 onclick={() => (activeTab = t.id)} onkeydown={(e) => e.key === "Enter" && (activeTab = t.id)}
+                 onauxclick={(e) => e.button === 1 && closeTab(t.id)} oncontextmenu={(e) => openTabCtx(t.id, e)}>
+              <span class="dot" style:background={t.color}></span><span class="tab-title">{t.title}</span>{#if t.broadcast}<span class="bc" title="Cluck to all is on (typing goes to every pane)">📢</span>{/if}
+              <button class="x" title="Close (Ctrl+Shift+W)" onclick={(e) => { e.stopPropagation(); closeTab(t.id); }}>×</button>
+            </div>
+          {/if}
+        {/each}
+      </div>
+      <button class="tab add" title="Local terminal (Ctrl+Shift+T)" onclick={() => connect(null)}><Icon name="plus" /></button>
+      <button class="tab mode" title={theme.mode === "dark" ? "Day theme" : "Night theme"} onclick={toggleTheme}>
+        <Icon name={theme.mode === "dark" ? "sun" : "moon"} />
+      </button>
+    </div>
+    {#if customTitlebar}<WindowControls />{/if}
+  </header>
+
+  <main>
+    <!-- dashboard -->
+    <section class={["dash", { hidden: activeTab !== "hosts" }]}>
+      <aside class="side">
+        <div class="side-title">Groups</div>
+        <button class={["g", { sel: selectedGroup === null }]} onclick={() => (selectedGroup = null)}>
+          <Icon name="hosts" />All hosts<span class="n">{store.hosts.length}</span>
+        </button>
+        {#each tree as { g, depth } (g.id)}
+          {#if !hiddenInTree(g)}
+            <button class={["g", { sel: selectedGroup === g.id }]} title={groupPath(g.id, store.groups)} style:padding-left="{10 + depth * 14}px"
+                    onclick={() => (selectedGroup = g.id)} oncontextmenu={(e) => openGroupCtx(g.id, e)}>
+              {#if hasKids.has(g.id)}
+                <span class="caret" role="presentation"
+                      onclick={(e) => { e.stopPropagation(); if (folded.has(g.id)) folded.delete(g.id); else folded.add(g.id); }}>
+                  {folded.has(g.id) ? "▸" : "▾"}</span>
+              {:else}<span class="caret"></span>{/if}
+              <span class="sw" style:background={g.color}></span><span class="group-name">{g.name}</span><span class="n">{counts.get(g.id) ?? 0}</span>
+            </button>
+          {/if}
+        {/each}
+        {#if counts.get("__none__")}
+          <button class={["g", { sel: selectedGroup === "__none__" }]} onclick={() => (selectedGroup = "__none__")}>
+            <span class="sw" style:background="#6b7280"></span>Ungrouped<span class="n">{counts.get("__none__")}</span>
+          </button>
+        {/if}
+        <button class="g add-group" onclick={() => newSubgroup(null)}><Icon name="plus" />New group</button>
+        <div class="side-foot">
+          <button class="g" onclick={() => (showLogins = true)}><Icon name="key" />Saved logins<span class="n">{store.logins.length}</span></button>
+          <div class="credits">System OpenSSH <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noreferrer">GPL-3.0</a></div>
+        </div>
+      </aside>
+
+      <div class="content" role="presentation" onclick={(e) => { if (!(e.target as HTMLElement).closest(".card, .toolbar")) sel.clear(); }}>
+        <div class="toolbar">
+          <h1 title={viewName}>{viewName}</h1>
+          {#if !firstRun}
+            <button class="primary" onclick={addHost}><Icon name="plus" />New host</button>
+            <div class="menu-wrap" onfocusout={(e) => { if (e.relatedTarget instanceof Element && !e.currentTarget.contains(e.relatedTarget)) importMenu = false; }}
+                 role="presentation" onkeydown={(e) => { if (e.key === "Escape") { importMenu = false; e.currentTarget.querySelector("button")?.focus(); } }}>
+              <button class="ghost" aria-expanded={importMenu} onclick={() => (importMenu = !importMenu)}>Import / Export <Icon name="down" size={14} /></button>
+              {#if importMenu}
+                <div class="menu">
+                  <button onclick={importSsh}>From ~/.ssh/config</button>
+                  <button onclick={importTermius}>From Termius CSV…</button>
+                  <button onclick={importBackup}>From ChickenWing backup…</button>
+                  <hr />
+                  <button onclick={exportBackup}>Export hosts and logins…</button>
+                </div>
+              {/if}
+            </div>
+          {/if}
+          <div class="search">
+            <Icon name="search" />
+            <input bind:this={searchEl} bind:value={query} aria-label="Search hosts" placeholder="Search hosts, IPs or tags…"
+                   onkeydown={(e) => { if (e.key === "Enter" && flat.length) connect(flat[0]); if (e.key === "Escape") query = ""; }} />
+            <kbd>Ctrl Shift K</kbd>
+          </div>
+        </div>
+
+        {#if firstRun}
+          <div class="welcome">
+            <div class="welcome-intro">
+              <img src="/wing.png" alt="" width="76" height="76" />
+              <h2>Add your first host</h2>
+              <p>Connect with your system OpenSSH, using your existing keys, agents and jump hosts.</p>
+            </div>
+            <div class="setup-actions">
+              <button onclick={importSsh}><Icon name="terminal" size={20} /><span>Import SSH config<small>Read hosts from <code>~/.ssh/config</code></small></span><Icon name="arrow" /></button>
+              <button onclick={importTermius}><Icon name="file" size={20} /><span>Import Termius CSV<small>Choose an exported host file</small></span><Icon name="arrow" /></button>
+              <button onclick={importBackup}><Icon name="file" size={20} /><span>Import ChickenWing backup<small>Hosts, groups and logins from an export</small></span><Icon name="arrow" /></button>
+              <button onclick={addHost}><Icon name="plus" size={20} /><span>Add a host manually<small>Enter a hostname, alias or IP</small></span><Icon name="arrow" /></button>
+            </div>
+          </div>
+        {:else}
+          {#each sections as s (s.id)}
+            <div class="section">
+              <h2><span class="sw" style:background={s.color}></span>{s.name}<span class="n">{s.hosts.length}</span></h2>
+              <div class="grid">
+                {#each s.hosts as h (h.id)}
+                  {const address = $derived(target(effective(h, store.groups, store.logins)))}
+                  <div class={["card", { picked: sel.has(h.id), live: connectedIds.has(h.id) }]} role="button" tabindex="0"
+                       title={connectedIds.has(h.id) ? "Connected · double-click for another session" : "Double-click to connect"}
+                       onclick={(e) => clickCard(h, e)} oncontextmenu={(e) => openCtx(h, e)}
+                       ondblclick={(e) => { if (!(e.target as HTMLElement).closest("button")) connect(h); }} onkeydown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) connect(h); }}>
+                    <div class="avatar" style:--group-color={s.color}>
+                      {initials(h.label)}{#if connectedIds.has(h.id)}<span class="live-dot"></span>{/if}
+                    </div>
+                    <div class="label" title={h.label}>{h.label}</div>
+                    <div class="meta">
+                      <div class="addr" title={address}>{address}</div>
+                      {#if h.tags.length}<div class="tags">{#each h.tags as t}<span>{t}</span>{/each}</div>{/if}
+                    </div>
+                    <div class="card-actions">
+                      <button class="icon" title="Connect" onclick={(e) => { e.stopPropagation(); connect(h); }}><Icon name="terminal" /></button>
+                      <button class="icon" title="Edit" onclick={(e) => { e.stopPropagation(); editing = h; }}><Icon name="edit" size={14} /></button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {:else}
+            <div class="no-hosts">
+              {#if query.trim()}
+                <Icon name="search" size={26} />
+                <h2>No matching hosts</h2>
+                <p>No hosts match “{query.trim()}” in this view.</p>
+                <button class="ghost" onclick={() => { query = ""; searchEl.focus(); }}>Clear search</button>
+              {:else}
+                <Icon name="hosts" size={26} />
+                <h2>This group is empty</h2>
+                <button class="ghost" onclick={addHost}>Add a host</button>
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </section>
+
+    <!-- terminals (kept alive while hidden) -->
+    {#each tabs as t (t.id)}
+      <section class={["termwrap", "panes", { hidden: activeTab !== t.id, broadcast: t.broadcast }]}>
+        {#each t.panes as p (p.id)}
+          {@render paneView(t, p)}
+        {/each}
+        {#each layouts.get(t.id)?.dividers ?? [] as d (d.node)}
+          <div class={["divider", d.dir]} role="separator" aria-orientation={d.dir === "row" ? "vertical" : "horizontal"}
+               style:left={pct(d.rect.x)} style:top={pct(d.rect.y)}
+               style:width={d.dir === "row" ? null : pct(d.rect.w)} style:height={d.dir === "col" ? null : pct(d.rect.h)}
+               onpointerdown={(e) => dragDivider(t, d, e)}></div>
+        {/each}
+      </section>
+    {/each}
+  </main>
+</div>
+
+{#snippet paneView(t: Tab, p: Pane)}
+  <div class={["pane", { focused: t.panes.length > 1 && t.focus === p.id, single: t.panes.length === 1 }]} role="presentation"
+       style:left={pct(rectOf(t, p).x)} style:top={pct(rectOf(t, p).y)}
+       style:width={pct(rectOf(t, p).w)} style:height={pct(rectOf(t, p).h)}
+       onfocusin={() => (t.focus = p.id)} onmousedown={() => (t.focus = p.id)}>
+    {#if t.panes.length > 1}
+      <div class="pane-head">
+        <span class="dot" style:background={p.ended ? "#6b7280" : colorOf(p.host)}></span>
+        <span class="pane-title">{p.host?.label ?? "Local"}</span>
+        {#if p.host}<span class="pane-addr">{target(effective(p.host, store.groups, store.logins))}</span>{/if}
+        <span class="spacer"></span>
+        <button class={["icon", "small", { on: t.broadcast }]} title="Cluck to all: type in every pane (Ctrl+Shift+B)" onclick={() => toggleBroadcast(t)}>📢</button>
+        <button class="icon small" title="Hatch right (split right) · Ctrl+Shift+D" onclick={() => { t.focus = p.id; addPane(t.id, p.host, "row"); }}>◫</button>
+        <button class="icon small" title="Hatch below (split down) · Ctrl+Shift+S" onclick={() => { t.focus = p.id; addPane(t.id, p.host, "col"); }}>⊟</button>
+        <button class="x" title="Close pane (Ctrl+Shift+W)" onclick={() => closePane(t.id, p.id)}>×</button>
+      </div>
+    {/if}
+    <div class="pane-body">
+      <Terminal host={p.host} groups={$state.snapshot(store.groups) as Group[]} logins={$state.snapshot(store.logins) as Login[]} active={activeTab === t.id && t.focus === p.id}
+                paneId={p.id} broadcastTo={() => (t.broadcast ? t.panes.filter((x) => !x.ended).map((x) => x.id) : null)}
+                onexit={(code) => { p.ended = true; if (code === 0) closePane(t.id, p.id); }}
+                onclose={() => closePane(t.id, p.id)} />
+    </div>
+  </div>
+{/snippet}
+
+{#if editing}
+  {#key editing.id}
+  <HostEditor host={editing} groups={store.groups} logins={store.logins} onsave={saveHost} oncancel={() => (editing = null)}
+              ondelete={store.hosts.some((x) => x.id === editing?.id) ? deleteHost : null} />
+  {/key}
+{/if}
+
+{#if ctx && picked.length}
+  <div class="ctx" style:left="{ctx.x}px" style:top="{ctx.y}px" role="menu" tabindex="-1"
+       onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && (ctx = null)}>
+    {#if picked.length > 1}
+      <button onclick={tabGroupPicked}>▶ Open {picked.length} as a Flock <span class="sub">tab group</span></button>
+      <button onclick={coopPicked}>🐔 Open {picked.length} in a Coop <span class="sub">one tab, split grid</span></button>
+    {:else}
+      <button onclick={connectPicked}>▶ Connect</button>
+    {/if}
+    {#if picked.length === 1}<button onclick={editPicked}>✎ Edit</button>{/if}
+    <button onclick={movePicked}>⇢ Move{picked.length > 1 ? ` ${picked.length}` : ""} to group…</button>
+    <button onclick={duplicatePicked}>⧉ Duplicate{picked.length > 1 ? ` ${picked.length}` : ""}</button>
+    <hr />
+    <button class="danger" onclick={deletePicked}>🗑 Delete{picked.length > 1 ? ` ${picked.length}` : ""}</button>
+  </div>
+{/if}
+
+{#if gctx}
+  <div class="ctx" style:left="{gctx.x}px" style:top="{gctx.y}px" role="menu" tabindex="-1"
+       onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && (gctx = null)}>
+    <button onclick={editGroup}>✎ Edit / move group & login defaults…</button>
+    <button onclick={() => newSubgroup(gctx?.gid ?? null)}>＋ New subgroup…</button>
+    <hr />
+    <button onclick={() => deleteGroup(false)}>Delete group (keep its hosts)</button>
+    <button class="danger" onclick={() => deleteGroup(true)}>🗑 Delete group and its {gn} hosts</button>
+  </div>
+{/if}
+
+{#if tctx && tctxTab}
+  <div class="ctx" style:left="{tctx.x}px" style:top="{tctx.y}px" role="menu" tabindex="-1"
+       onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && (tctx = null)}>
+    <button onclick={() => tabAction("dup")}>⧉ Duplicate tab</button>
+    <button onclick={() => tabAction("right")}>🐣 Hatch right <kbd>Ctrl+Shift+D</kbd></button>
+    <button onclick={() => tabAction("down")}>🐣 Hatch below <kbd>Ctrl+Shift+S</kbd></button>
+    <button onclick={() => tabAction("add")}>＋ Hatch another host…</button>
+    {#if tctxTab.panes.length > 1}
+      <button onclick={() => tabAction("broadcast")}>📢 {tctxTab.broadcast ? "Stop Cluck to all" : "Cluck to all"} <kbd>Ctrl+Shift+B</kbd></button>
+    {/if}
+    <button onclick={() => tabAction("rename")}>✎ Rename…</button>
+    <hr />
+    <button onclick={() => tabAction("others")}>Close other tabs</button>
+    <button class="danger" onclick={() => tabAction("close")}>Close tab</button>
+  </div>
+{/if}
+
+{#if tgctx}
+  <div class="ctx" style:left="{tgctx.x}px" style:top="{tgctx.y}px" role="menu" tabindex="-1"
+       onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && (tgctx = null)}>
+    <button onclick={() => tabGroupAction("ungroup")}>Scatter the Flock <span class="sub">ungroup</span></button>
+    <button class="danger" onclick={() => tabGroupAction("close")}>Close the whole Flock</button>
+  </div>
+{/if}
+
+{#if dialog}
+  <div class="modal-bg" role="presentation" onclick={() => (dialog = null)}>
+    <div class="modal" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+      {#if dialog.kind === "rename"}
+        <h4>Rename tab</h4>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input autofocus bind:value={dialog.text} placeholder="Empty = automatic name"
+               onkeydown={(e) => { if (e.key === "Enter") dialogRename(); if (e.key === "Escape") dialog = null; }} />
+      {:else}
+        <h4>Hatch another host (split right)</h4>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input autofocus bind:value={dialog.text} placeholder="Search hosts…"
+               onkeydown={(e) => { if (e.key === "Enter" && dialogHosts.length) dialogPick(dialogHosts[0]); if (e.key === "Escape") dialog = null; }} />
+        <div class="pick">
+          {#each dialogHosts as h (h.id)}
+            <button onclick={() => dialogPick(h)}>
+              <span class="dot" style:background={colorOf(h)}></span>{h.label}<span class="pane-addr">{target(h)}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{#if moving}
+  <div class="modal-bg" role="presentation" onclick={() => (moving = null)}>
+    <div class="modal" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()}
+         onkeydown={(e) => { e.stopPropagation(); if (e.key === "Escape") moving = null; }}>
+      <h4>Move {moving.length} host{moving.length > 1 ? "s" : ""} to…</h4>
+      <div class="pick">
+        <button onclick={() => moveTo(null)}><span class="dot" style:background="#6b7280"></span>Ungrouped</button>
+        {#each tree as { g, depth } (g.id)}
+          <button onclick={() => moveTo(g.id)} style:padding-left="{8 + depth * 16}px">
+            <span class="dot" style:background={g.color}></span>{g.name}
+          </button>
+        {/each}
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showLogins}
+  <LoginsEditor logins={store.logins} usage={loginUsage} onsave={saveLogins} onclose={() => (showLogins = false)} />
+{/if}
+
+{#if editingGroup}
+  {#key editingGroup.id}
+    <GroupEditor group={editingGroup} groups={store.groups} logins={store.logins} hostCount={counts.get(editingGroup.id) ?? 0} onsave={saveGroup}
+                 oncancel={() => (editingGroup = null)} />
+  {/key}
+{/if}
+
+{#if toast}
+  <div class="toast">{toast}{#if undo}<button class="undo" onclick={undoDelete}>Undo</button>{/if}</div>
+{/if}
+
+<style>
+  :global(:root) {
+    --tabbar-height: 47px;
+    --bg: #14161c; --panel: #1b1e26; --panel2: #222632; --line: #2c3140;
+    --text: #e6e9ef; --muted: #b1b8c5; --faint: #909aa9; --accent: #f2994a; --accent2: #ffb877;
+    --tabbar: #101217; --hover: #ffffff08; --hover2: #ffffff10; --chip: #ffffff0d; --shadow: #0008;
+    --tint: #f2994a1f; --term-bg: #14161c;
+    color-scheme: dark;
+  }
+  :global(:root[data-theme="light"]) {
+    --bg: #f7f6f3; --panel: #ffffff; --panel2: #ffffff; --line: #deddd7;
+    --text: #22252b; --muted: #515966; --faint: #656c76; --accent: #ed8d40; --accent2: #f5a159;
+    --tabbar: #f2f1ed; --hover: #00000008; --hover2: #0000000d; --chip: #0000000a; --shadow: #0002;
+    --tint: #e07b2822; --term-bg: #fbfaf7;
+    color-scheme: light;
+  }
+  :global(html, body) { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif; font-size: 14px; overflow: hidden; }
+  :global(button) { font: inherit; color: inherit; cursor: pointer; }
+  :global(button:focus-visible), :global(a:focus-visible) { outline: 2px solid var(--text); outline-offset: -2px; }
+  :global(input, select, textarea) { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 7px; padding: 8px 10px; outline: none; }
+  :global(input:focus, select:focus, textarea:focus) { border-color: var(--accent); }
+  :global(.primary) { background: var(--accent); color: #1a1206; border: 0; border-radius: 7px; padding: 8px 14px; font-weight: 600; }
+  :global(.primary:hover) { background: var(--accent2); }
+  :global(.ghost) { background: transparent; border: 1px solid var(--line); border-radius: 7px; padding: 8px 12px; }
+  :global(.ghost:hover) { border-color: var(--muted); }
+  :global(.danger) { background: transparent; border: 1px solid #eb575766; color: #ff8a8a; border-radius: 7px; padding: 8px 12px; }
+
+  .app { --sidebar-width: 216px; display: flex; flex-direction: column; height: 100vh; }
+  .hidden { display: none !important; }
+
+  .topbar { display: flex; align-items: stretch; gap: 2px; background: var(--tabbar); border-bottom: 1px solid var(--line);
+    box-sizing: border-box; height: var(--tabbar-height); flex-shrink: 0; user-select: none; -webkit-user-select: none; }
+  .tabs { display: flex; gap: 2px; flex: 1; min-width: 0; }
+  .customTitlebar .tabs[inert] { opacity: .5; }
+  .tab-strip { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+  .tab-strip > .tab { min-width: 76px; }
+  .tabs > .tab, .tgchip { flex: none; }
+  .app:not(.customTitlebar) .topbar { padding-right: 8px; }
+  /* Editors and their backdrops must leave the window controls and drag area accessible. */
+  .customTitlebar ~ :global(.sheet), .customTitlebar ~ :global(.backdrop), .customTitlebar ~ .modal-bg { top: var(--tabbar-height); }
+  .brand { box-sizing: border-box; display: flex; align-items: center; gap: 9px; width: var(--sidebar-width); flex: none;
+    padding: 0 18px; border-right: 1px solid var(--line); font-size: 15px; font-weight: 700; letter-spacing: -.035em; }
+  .tab { display: flex; align-items: center; gap: 8px; padding: 0 12px; background: transparent; border: 0;
+    border-bottom: 2px solid transparent; color: var(--muted); white-space: nowrap; max-width: 220px; font-size: 13px; }
+  .tab:hover { color: var(--text); background: var(--hover); }
+  .tab.active { color: var(--text); border-bottom-color: var(--accent); background: var(--bg); }
+  .tab-title, .group-name, .toolbar h1 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tab-title { min-width: 0; }
+  .tab.ended { opacity: .55; }
+  .tab.add { font-size: 18px; padding: 0 12px; }
+  .tab.mode { margin-left: auto; font-size: 16px; padding: 0 14px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .x { border: 0; background: transparent; color: var(--faint); font-size: 16px; padding: 0 2px; line-height: 1; }
+  .x:hover { color: var(--text); }
+
+  main { flex: 1; min-height: 0; position: relative; }
+  .termwrap { position: absolute; inset: 0; }
+  .panes { background: var(--tabbar); }
+  .pane { position: absolute; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg);
+    border: 1px solid var(--line); box-sizing: border-box; }
+  .pane.single { border: 0; }
+  .panes.broadcast .pane:not(.single) { border-color: #eb575788; }
+  .divider { position: absolute; z-index: 3; }
+  .divider.row { width: 8px; margin-left: -4px; cursor: col-resize; }
+  .divider.col { height: 8px; margin-top: -4px; cursor: row-resize; }
+  .divider:hover { background: #f2994a55; }
+  .icon.small { font-size: 12px; padding: 1px 5px; opacity: .7; }
+  .icon.small:hover, .icon.small.on { opacity: 1; }
+  .icon.small.on { background: #eb575733; }
+  .pane-head .spacer { flex: 1; }
+  .bc { margin-left: 4px; font-size: 11px; }
+  .tgchip { align-self: center; margin: 0 2px 0 8px; padding: 3px 9px; border-radius: 10px; border: 0; font-size: 11px; font-weight: 700;
+    background: var(--tg); color: #14161c; cursor: pointer; display: flex; gap: 6px; align-items: center; }
+  .tgchip .n { opacity: .65; }
+  .tab.grouped { box-shadow: inset 0 -2px 0 var(--tg); }
+  .pane.focused { border-color: var(--accent); }
+  .pane-head { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 12px; color: var(--muted);
+    border-bottom: 1px solid var(--line); background: var(--panel); }
+  .pane-title { color: var(--text); font-weight: 600; }
+  .pane-addr { color: var(--faint); font-family: monospace; font-size: 11px; margin-left: 6px; }
+  .pane-body { position: relative; flex: 1; min-height: 0; }
+  .pane-body > :global(.term) { position: absolute; inset: 0; }
+  .ctx .sub { font-size: 10px; color: var(--faint); margin-left: 6px; }
+  .ctx kbd { float: right; margin-left: 12px; font-size: 10px; color: var(--faint); }
+  .modal-bg { position: fixed; inset: 0; background: #0006; z-index: 60; display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
+  .modal { width: 460px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 14px;
+    box-shadow: 0 20px 50px var(--shadow); }
+  .modal h4 { margin: 0 0 10px; font-size: 14px; }
+  .modal input { width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 7px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text); font-size: 14px; }
+  .pick { margin-top: 8px; max-height: 50vh; overflow: auto; display: flex; flex-direction: column; }
+  .pick button { display: flex; align-items: center; gap: 8px; background: transparent; border: 0; padding: 7px 8px;
+    border-radius: 6px; text-align: left; color: var(--text); }
+  .pick button:hover, .pick button:first-child { background: var(--hover2); }
+
+  .dash { display: flex; height: 100%; }
+  .side { box-sizing: border-box; width: var(--sidebar-width); flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--line);
+    padding: 22px 10px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+  .side-title { font-size: 10px; font-weight: 650; text-transform: uppercase; letter-spacing: .12em; color: var(--faint); padding: 4px 10px 8px; }
+  .g { display: flex; align-items: center; gap: 10px; background: transparent; border: 0; border-radius: 7px;
+    padding: 8px 10px; text-align: left; color: var(--muted); font-size: 13px; min-height: 34px; flex-shrink: 0; }
+  .g:hover { background: var(--hover); color: var(--text); }
+  .g.sel { background: var(--tint); color: var(--text); font-weight: 600; }
+  .sw { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .caret { width: 12px; flex-shrink: 0; font-size: 10px; color: var(--faint); text-align: center; }
+  .caret:hover { color: var(--text); }
+  .g.add-group { margin-top: 6px; color: var(--muted); }
+  .n { margin-left: auto; font-size: 11px; color: var(--faint); }
+  .side-foot { margin-top: auto; padding-top: 16px; }
+  .side-foot .g { width: 100%; }
+  .credits { display: flex; justify-content: space-between; gap: 6px; border-top: 1px solid var(--line);
+    margin-top: 8px; padding: 12px 8px 2px; font-size: 10px; color: var(--faint); }
+  .side-foot a { color: var(--faint); }
+
+  .content { flex: 1; min-width: 0; overflow-y: auto; padding: 0 clamp(18px, 2.5vw, 40px) 28px; }
+  .toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 14px 8px; align-items: center;
+    margin-bottom: 12px; position: sticky; top: 0; background: var(--bg); padding: 20px 0 12px; z-index: 2; }
+  .toolbar h1 { margin: 0; font-size: 25px; line-height: 36px; letter-spacing: -.035em; }
+  .toolbar .primary, .toolbar .ghost { display: inline-flex; gap: 6px; align-items: center; justify-content: center; min-height: 36px; }
+  .toolbar .ghost { background: var(--panel); }
+  .search { grid-column: 1 / -1; display: flex; align-items: center; gap: 9px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; padding: 0 12px; color: var(--faint); }
+  .search:focus-within { border-color: var(--accent); }
+  .search input { min-width: 0; flex: 1; border: 0; background: transparent; padding: 10px 0; }
+  .search input::placeholder { color: var(--faint); }
+  .search kbd { border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; font-size: 10px; white-space: nowrap; }
+  .menu-wrap { position: relative; }
+  .menu { position: absolute; right: 0; top: 110%; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 4px; display: flex; flex-direction: column; min-width: 190px; z-index: 5; box-shadow: 0 10px 30px var(--shadow); }
+  .menu button { background: transparent; border: 0; text-align: left; padding: 8px 10px; border-radius: 6px; }
+  .menu button:hover { background: var(--hover2); }
+  .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+
+  .section { margin-bottom: 22px; }
+  .section h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600;
+    color: var(--text); margin: 0 0 10px; overflow-wrap: anywhere; }
+  .section h2 .n { margin-left: 0; background: var(--chip); border-radius: 5px; padding: 1px 6px; font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 10px; }
+  .card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "avatar label actions" "meta meta meta";
+    align-content: start; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px 14px; cursor: default; transition: border-color .12s; min-width: 0; }
+  .card:hover { border-color: var(--faint); }
+  .card:focus { outline: none; }
+  .card:focus-visible { outline: 2px solid var(--accent); }
+  .card { user-select: none; }
+  .card.picked { border-color: var(--accent); background: var(--tint); }
+  .card.live { border-color: #27ae6099; }
+  .card.live.picked { border-color: var(--accent); }
+  .avatar { position: relative; }
+  .live-dot { position: absolute; right: -3px; top: -3px; width: 10px; height: 10px; border-radius: 50%;
+    background: #6fcf97; border: 2px solid var(--panel); animation: pulse 2s ease-in-out infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 4px #6fcf9733; } }
+  .ctx { position: fixed; z-index: 50; min-width: 180px; background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 4px; box-shadow: 0 10px 30px var(--shadow); display: flex; flex-direction: column; }
+  .ctx button { background: transparent; border: 0; text-align: left; padding: 7px 10px; border-radius: 6px; color: var(--text); }
+  .ctx button:hover { background: var(--hover2); }
+  .ctx .danger { color: #eb5757; }
+  .ctx hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+  .toast .undo { margin-left: 12px; background: transparent; border: 0; color: var(--accent); font-weight: 600; cursor: pointer; }
+  .avatar { grid-area: avatar; width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-weight: 700;
+    font-size: 12px; background: color-mix(in srgb, var(--group-color) 20%, var(--panel)); color: color-mix(in srgb, var(--group-color) 40%, var(--text)); }
+  .meta { grid-area: meta; min-width: 0; }
+  .label { grid-area: label; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .addr { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-family: "JetBrains Mono", monospace; }
+  .tags { display: flex; gap: 4px; margin-top: 7px; flex-wrap: wrap; }
+  .tags span { font-size: 11px; background: var(--chip); color: var(--muted); padding: 1px 6px; border-radius: 4px; overflow-wrap: anywhere; }
+  .card-actions { grid-area: actions; display: flex; }
+  .card-actions .icon { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; color: var(--faint); }
+  .icon { background: transparent; border: 0; color: var(--muted); padding: 4px 6px; border-radius: 5px; }
+  .icon:hover { background: var(--hover2); color: var(--accent); }
+
+  .welcome { display: grid; grid-template-columns: 1fr 1fr; max-width: 820px; margin: clamp(24px, 10vh, 100px) auto 0;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .welcome-intro { padding: clamp(20px, 3vw, 40px); background: linear-gradient(140deg, var(--tint), transparent 85%); }
+  .welcome-intro img { display: block; margin-bottom: 18px; }
+  .welcome h2, .no-hosts h2 { margin: 0; font-size: 24px; letter-spacing: -.035em; }
+  .welcome p, .no-hosts p { margin: 8px 0 0; line-height: 1.6; color: var(--muted); }
+  .setup-actions { padding: 16px; display: flex; flex-direction: column; justify-content: center; }
+  .setup-actions button { background: none; border: 0; border-radius: 8px; color: var(--text); display: grid;
+    grid-template-columns: 20px 1fr auto; align-items: center; gap: 12px; padding: 14px 12px; text-align: left; font-weight: 600; }
+  .setup-actions button:hover, .setup-actions button:focus-visible { background: var(--tint); }
+  .setup-actions button :global(svg) { color: var(--muted); }
+  .setup-actions small { display: block; font-size: 12px; color: var(--muted); font-weight: 400; margin-top: 3px; }
+  .no-hosts { max-width: 520px; text-align: center; margin: 8vh auto; overflow-wrap: anywhere; }
+  .no-hosts > :global(svg) { color: var(--faint); margin-bottom: 12px; }
+  .no-hosts h2 { font-size: 18px; }
+  .no-hosts button { margin-top: 16px; }
+  @media (max-width: 960px) {
+    .app { --sidebar-width: 176px; }
+    .welcome { margin-top: 20px; }
+    .setup-actions { padding: 8px; }
+  }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--panel2);
+    border: 1px solid var(--line); padding: 10px 16px; border-radius: 8px; z-index: 20; box-shadow: 0 10px 30px var(--shadow); }
+</style>

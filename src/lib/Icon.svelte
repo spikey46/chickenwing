@@ -1,0 +1,25 @@
+<script lang="ts">
+  const paths = {
+    hosts: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+    plus: "M12 5v14 M5 12h14",
+    minimize: "M4 12h16",
+    maximize: "M5 5h14v14H5z",
+    restore: "M4 8h12v12H4z M8 8V4h12v12h-4",
+    close: "M5 5l14 14 M19 5L5 19",
+    key: "M14 4a5 5 0 0 0-5.8 7.6L3 17v4h4v-3h3l3-3a5.6 5.6 0 1 0 1-11z M16 8h.01",
+    search: "M20 20l-5-5 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0z",
+    terminal: "M4 5h16v14H4z M7 9l3 3-3 3 M13 15h4",
+    file: "M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6",
+    edit: "M4 16L16 4l4 4L8 20l-5 1z M14 6l4 4",
+    arrow: "M5 12h14 M14 7l5 5-5 5",
+    down: "M7 10l5 5 5-5",
+    sun: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5",
+    moon: "M20 14A8 8 0 0 1 10 4a8.6 8.6 0 1 0 10 10z",
+  };
+  let { name, size = 16 }: { name: keyof typeof paths; size?: number } = $props();
+</script>
+
+<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+     stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d={paths[name]} />
+</svg>

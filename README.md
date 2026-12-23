@@ -1,0 +1,53 @@
+<img src="assets/wing.png" width="96" align="right" alt="ChickenWing logo">
+
+# ChickenWing 🍗
+
+A friendly, open-source SSH host manager: a dashboard of your servers by group, search, and terminal tabs —
+running **your own system OpenSSH** underneath.
+
+Most graphical SSH clients ship their own SSH implementation, so `~/.ssh/config`, OpenSSH certificates,
+`ProxyJump`, agents and FIDO keys work only partly. ChickenWing does not talk SSH itself: each tab runs `ssh` in a
+pseudo-terminal, so whatever works in your terminal works here.
+
+## Features (0.3)
+
+- Host dashboard: groups in the sidebar, cards per host, colour per group
+- Instant search over name, address, user, tags and group (`Ctrl+Shift+K`, `Enter` connects to the first match)
+- Terminal tabs (xterm.js), local shell tab (`Ctrl+Shift+T`), close with `Ctrl+Shift+W`, cycle with `Ctrl+Tab`
+- Add / edit / delete hosts; user and port are optional overrides — empty means *let `~/.ssh/config` decide*
+- Extra ssh arguments per host (e.g. `-J bastion`), with a preview of the exact command
+- Import from `~/.ssh/config` (concrete `Host` entries) and from a Termius CSV export
+- Export hosts, groups and saved logins to one JSON file and import it on another machine (passwords stay in the OS keyring and are not exported)
+- Hosts stored as plain JSON in `~/.config/chickenwing/hosts.json` (one `.bak` kept)
+
+### Chicken glossary
+
+| In the app | What it is |
+|---|---|
+| 🐔 **Coop** | one tab with several SSH sessions side by side (split panes, drag the dividers) |
+| 🐣 **Hatch right / below** | split the focused pane right or down (`Ctrl+Shift+D` / `Ctrl+Shift+S`) |
+| **Flock** | a tab group: several hosts opened together under one coloured chip |
+| 📢 **Cluck to all** | type into every pane of a Coop at once (`Ctrl+Shift+B`) |
+| **flew the coop** | the session ended (Enter closes the tab; a clean exit closes it by itself) |
+
+Also: saved logins (user, key, password kept in the system keyring and typed in once at the first password prompt), group login defaults (user, port, `-i` key, `-J` jump host) inherited by hosts, multi-select with Ctrl/Shift, right-click menus with undo, day/night theme.
+
+## Roadmap
+
+SFTP panel · split panes · snippets · port-forwarding UI · encrypted sync (git / WebDAV) · light theme ·
+export to `~/.ssh/config` · packages (Flatpak, AppImage, deb/rpm)
+
+## Build
+
+Requirements: Rust (stable), Node.js 20+, and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
+(on Fedora: `webkit2gtk4.1-devel openssl-devel`).
+
+```sh
+npm install
+npm run tauri dev      # run in development
+npm run tauri build    # release build + packages
+```
+
+## Licence
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

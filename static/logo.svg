@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- ChickenWing logo: a drumstick. Original artwork, GPL-3.0-or-later. -->
+  <defs>
+    <radialGradient id="meat" cx="0.38" cy="0.62" r="0.7">
+      <stop offset="0" stop-color="#e08a4f"/>
+      <stop offset="0.6" stop-color="#c0622f"/>
+      <stop offset="1" stop-color="#8f4220"/>
+    </radialGradient>
+  </defs>
+  <g transform="rotate(-45 64 64)">
+    <!-- bone -->
+    <rect x="57" y="10" width="14" height="44" rx="7" fill="#f3ece2"/>
+    <circle cx="56" cy="12" r="9" fill="#f3ece2"/>
+    <circle cx="72" cy="12" r="9" fill="#f3ece2"/>
+    <rect x="57" y="10" width="5" height="40" rx="2.5" fill="#d9cfc1"/>
+    <!-- meat -->
+    <path d="M64 40 C 82 40 98 62 98 86 C 98 106 83 120 64 120 C 45 120 30 106 30 86 C 30 62 46 40 64 40 Z" fill="url(#meat)"/>
+    <path d="M44 74 C 46 64 52 56 58 52" stroke="#f4b183" stroke-width="5" stroke-linecap="round" fill="none" opacity="0.8"/>
+  </g>
+</svg>
