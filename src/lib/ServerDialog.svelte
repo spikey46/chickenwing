@@ -52,7 +52,7 @@
       <button class="primary" disabled={busy} onclick={sync}>Sync now</button>
     </div>
   {:else}
-    <p class="note">Optional: a ChickenWing Server shares hosts with a team. Your own hosts stay on this computer, and passwords and keys never go to the server.</p>
+    <p class="note">Optional: a <a href="https://github.com/spikey46/chickenwing-server" target="_blank" rel="noreferrer">ChickenWing Server</a> shares hosts with a team. Your own hosts stay on this computer, and passwords and keys never go to the server.</p>
     <form onsubmit={connect}>
       <!-- svelte-ignore a11y_autofocus -->
       <label>Server <input bind:value={url} placeholder="ssh.example.org" required autofocus /></label>
