@@ -19,6 +19,7 @@ pseudo-terminal, so whatever works in your terminal works here.
 - Import from `~/.ssh/config` or any other OpenSSH config file (concrete `Host` entries; hosts from another file connect with `-F`)
 - Import from CSV with a header row: an address column (`Hostname`, `Host`, `Address` or `IP`) and optional `Label`/`Name`, `Group`/`Folder` (`A/B` nests), `Port`, `User`, `Tags`; `,` or `;` separated. A Termius export works as is
 - Export hosts, groups and saved logins to one JSON file and import it on another machine (passwords stay in the OS keyring and are not exported)
+- Optional [ChickenWing Server](https://github.com/spikey46/chickenwing-server): shared hosts for a team. They are read-only in the app (you pick your own login), stay usable offline, and passwords and keys never leave your computer. Without a server the app works as before
 - Hosts stored as plain JSON in `~/.config/chickenwing/hosts.json` (one `.bak` kept)
 
 ### Chicken glossary

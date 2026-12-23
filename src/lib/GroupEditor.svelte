@@ -42,6 +42,8 @@
 <form class="sheet" onsubmit={submit}>
   <h2>{group.name ? "Edit group" : "New group"}</h2>
 
+  {#if g.remote}<p class="shared">Shared from the server: only your login can be changed here.</p>{/if}
+  <fieldset disabled={g.remote}>
   <label>Name
     <!-- svelte-ignore a11y_autofocus -->
     <input bind:value={g.name} required autofocus />
@@ -62,12 +64,14 @@
   </div>
 
   <h3>Login defaults <span class="hint">used by its {hostCount} hosts when their own field is empty</span></h3>
+  </fieldset>
   <label>Login <span class="hint">saved user / key / password (🔑 Logins in the sidebar)</span>
     <select bind:value={g.login}>
       <option value={null}>— none / from parent group —</option>
       {#each logins as l (l.id)}<option value={l.id}>{l.name}{l.user ? ` (${l.user})` : ""}{l.has_password ? " 🔒" : ""}</option>{/each}
     </select>
   </label>
+  <fieldset disabled={g.remote}>
   <div class="row">
     <label>User <input bind:value={g.user} placeholder="(ssh config)" /></label>
     <label class="narrow">Port <input bind:value={port} inputmode="numeric" placeholder="22" /></label>
@@ -81,6 +85,7 @@
   <label>Extra ssh arguments <span class="hint">before the host's own</span>
     <input bind:value={extra} placeholder="-A -o ServerAliveInterval=30" />
   </label>
+  </fieldset>
   <p class="note">A host's own value wins; empty everywhere = your <code>~/.ssh/config</code> decides. Passwords live only in saved logins, in your system keyring.</p>
 
   <div class="actions">
@@ -99,6 +104,9 @@
     box-shadow: -20px 0 40px var(--shadow);
   }
   h2 { margin: 0 0 4px; font-size: 18px; }
+  fieldset { display: contents; }
+  fieldset:disabled input, fieldset:disabled select, fieldset:disabled .c { opacity: .6; }
+  .shared { margin: 0; font-size: 12px; color: var(--accent); }
   h3 { margin: 8px 0 0; font-size: 13px; display: flex; flex-direction: column; gap: 3px; }
   label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
   .hint { color: var(--faint); font-size: 11px; font-weight: 400; }

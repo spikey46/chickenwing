@@ -63,6 +63,8 @@
 <form class="sheet" onsubmit={submit}>
   <h2>{host.address ? "Edit host" : "New host"}</h2>
 
+  {#if h.remote}<p class="shared">Shared from the server: only your login can be changed here.</p>{/if}
+  <fieldset disabled={h.remote}>
   <label>Address <span class="hint">alias from ~/.ssh/config, hostname or IP</span>
     <!-- svelte-ignore a11y_autofocus -->
     <input bind:value={h.address} placeholder="web-01 or 10.0.0.5" autofocus required />
@@ -78,12 +80,14 @@
       <input bind:value={port} inputmode="numeric" placeholder={grp?.port ? String(grp.port) : "22"} />
     </label>
   </div>
+  </fieldset>
   <label>Login <span class="hint">saved user / key / password</span>
     <select bind:value={h.login}>
       <option value={null}>{inheritedLogin ? `— from group: ${inheritedLogin.name} —` : "— none —"}</option>
       {#each logins as l (l.id)}<option value={l.id}>{l.name}{l.user ? ` (${l.user})` : ""}{l.has_password ? " 🔒" : ""}</option>{/each}
     </select>
   </label>
+  <fieldset disabled={h.remote}>
   <label>Key / certificate <span class="hint">-i</span>
     <input bind:value={h.identity} placeholder={from(grp?.identity, "(ssh config)")} />
   </label>
@@ -110,10 +114,12 @@
     <textarea bind:value={h.notes} rows="3"></textarea>
   </label>
 
+  </fieldset>
+
   {#if preview}<code class="preview">$ {preview}</code>{/if}
 
   <div class="actions">
-    {#if ondelete}
+    {#if ondelete && !h.remote}
       <button type="button" class="danger" onclick={() => ondelete?.(host)}>Delete</button>
     {/if}
     <span class="spacer"></span>
@@ -131,6 +137,9 @@
     box-shadow: -20px 0 40px var(--shadow);
   }
   h2 { margin: 0 0 4px; font-size: 18px; }
+  fieldset { display: contents; }
+  fieldset:disabled input, fieldset:disabled select, fieldset:disabled textarea { opacity: .6; }
+  .shared { margin: 0; font-size: 12px; color: var(--accent); }
   label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
   .hint { color: var(--faint); font-size: 11px; }
   .row { display: flex; align-items: flex-end; gap: 10px; }

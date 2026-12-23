@@ -2,7 +2,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { invoke } from "@tauri-apps/api/core";
 
+export interface ServerLink {
+  url: string;
+  email: string;
+  /** Unix time of the last successful sync; 0 = never. */
+  synced: number;
+}
+
+export interface Synced {
+  store: Store;
+  hosts: number;
+  /** Entries left out because their values are not safe. */
+  refused: number;
+}
+
 export interface Group {
+  /** From ChickenWing Server: read-only, except the login. */
+  remote?: boolean;
   id: string;
   name: string;
   color: string;
@@ -36,6 +52,8 @@ export interface Candidate {
 }
 
 export interface Host {
+  /** From ChickenWing Server: read-only, except the login. */
+  remote?: boolean;
   id: string;
   label: string;
   address: string;
@@ -60,6 +78,7 @@ export interface Login {
 }
 
 export interface Store {
+  server?: ServerLink | null;
   version: number;
   groups: Group[];
   hosts: Host[];
@@ -68,7 +87,10 @@ export interface Store {
 
 export const api = {
   load: () => invoke<Store>("load_store"),
-  save: (store: Store) => invoke<void>("save_store", { store }),
+  save: (store: Store) => invoke<Store>("save_store", { store }),
+  serverConnect: (url: string, email: string, password: string, code: string) => invoke<Synced>("server_connect", { url, email, password, code }),
+  serverSync: () => invoke<Synced>("server_sync"),
+  serverDisconnect: () => invoke<Store>("server_disconnect"),
   /** Hosts found in a file, nothing saved yet. ssh: no path = ~/.ssh/config; csv: any host list (a Termius export too). */
   previewImport: (kind: "ssh" | "csv", path?: string) => invoke<Candidate[]>("preview_import", { kind, path: path ?? null }),
   /** Adds the hosts picked in the preview. */

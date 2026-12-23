@@ -36,6 +36,7 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 # saved login passwords live in the OS keyring (Linux: Secret Service = GNOME Keyring / KWallet, Windows: Credential Manager, macOS: Keychain), never in hosts.json
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native", "apple-native"] }
+ureq = { version = "3", features = ["json", "platform-verifier"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

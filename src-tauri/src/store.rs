@@ -25,6 +25,8 @@ pub struct Group {
     pub jump: String,
     /// Put in front of the host's own extra arguments.
     pub extra_args: Vec<String>,
+    /// Comes from ChickenWing Server: read-only here, except the login.
+    pub remote: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -48,6 +50,8 @@ pub struct Host {
     pub jump: String,
     /// Saved login (user / key / password) for this host; None = inherit.
     pub login: Option<String>,
+    /// Comes from ChickenWing Server: read-only here, except the login.
+    pub remote: bool,
 }
 
 /// A saved login. The password itself is in the OS keyring under the login id.
@@ -68,6 +72,17 @@ pub struct Store {
     pub groups: Vec<Group>,
     pub hosts: Vec<Host>,
     pub logins: Vec<Login>,
+    /// The ChickenWing Server the `remote` entries come from.
+    pub server: Option<ServerLink>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct ServerLink {
+    pub url: String,
+    pub email: String,
+    /// Unix time of the last successful sync; 0 = never.
+    pub synced: u64,
 }
 
 const PALETTE: &[&str] = &[
@@ -160,7 +175,13 @@ impl Store {
 
     /// Write groups, hosts and logins to a backup file. Passwords stay in the OS keyring.
     pub fn export_backup(&self, path: &str) -> Result<(), String> {
-        let s = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        // shared entries belong to the server: a backup holds only your own
+        let mut own = self.clone();
+        own.groups.retain(|g| !g.remote);
+        own.hosts.retain(|h| !h.remote);
+        own.server = None;
+        own.drop_dangling();
+        let s = serde_json::to_string_pretty(&own).map_err(|e| e.to_string())?;
         fs::write(path, s).map_err(|e| format!("{path}: {e}"))
     }
 
@@ -173,6 +194,8 @@ impl Store {
         if other.version < 2 {
             other.nest_slash_groups();
         }
+        for g in &mut other.groups { g.remote = false; }
+        for h in &mut other.hosts { h.remote = false; }
         let mut new_logins = Vec::new();
         for l in other.logins {
             if l.id.is_empty() || self.logins.iter().any(|x| x.id == l.id) { continue; }
@@ -194,6 +217,35 @@ impl Store {
             added += 1;
         }
         Ok((added, new_logins))
+    }
+
+    /// Forgets parents and groups that no longer exist.
+    pub fn drop_dangling(&mut self) {
+        let ids: HashSet<String> = self.groups.iter().map(|g| g.id.clone()).collect();
+        for g in &mut self.groups {
+            if g.parent.as_ref().is_some_and(|p| !ids.contains(p)) { g.parent = None; }
+        }
+        for h in &mut self.hosts {
+            if h.group.as_ref().is_some_and(|g| !ids.contains(g)) { h.group = None; }
+        }
+    }
+
+    /// What the window wants saved, on top of what is on disk: shared entries and the server
+    /// link stay as they are on disk; of a shared entry only the picked login is taken.
+    pub fn keep_shared(mut self, disk: &Store) -> Store {
+        let group_logins: std::collections::HashMap<&str, &Option<String>> = self.groups.iter().map(|g| (g.id.as_str(), &g.login)).collect();
+        let host_logins: std::collections::HashMap<&str, &Option<String>> = self.hosts.iter().map(|h| (h.id.as_str(), &h.login)).collect();
+        let groups: Vec<Group> = disk.groups.iter().filter(|g| g.remote)
+            .map(|g| Group { login: group_logins.get(g.id.as_str()).map_or_else(|| g.login.clone(), |l| (*l).clone()), ..g.clone() }).collect();
+        let hosts: Vec<Host> = disk.hosts.iter().filter(|h| h.remote)
+            .map(|h| Host { login: host_logins.get(h.id.as_str()).map_or_else(|| h.login.clone(), |l| (*l).clone()), ..h.clone() }).collect();
+        self.groups.retain(|g| !g.remote);
+        self.hosts.retain(|h| !h.remote);
+        self.groups.extend(groups);
+        self.hosts.extend(hosts);
+        self.server = disk.server.clone();
+        self.drop_dangling();
+        self
     }
 
     fn known(&self) -> HashSet<(String, Option<u16>)> {
@@ -511,6 +563,24 @@ mod tests {
         assert_eq!(s.groups.iter().find(|g| Some(&g.id) == web.group.as_ref()).unwrap().name, "Rack");
         assert_eq!((s.hosts[1].label.as_str(), s.hosts[1].group.is_none()), ("db.lan", true));
         std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn saving_cannot_change_shared_entries_except_the_login() {
+        let mut disk = Store { version: 2, ..Default::default() };
+        disk.hosts.push(Host { id: "srv-h1".into(), address: "shared".into(), remote: true, ..Default::default() });
+        let mut ui = disk.clone();
+        ui.hosts[0].address = "changed".into();
+        ui.hosts[0].login = Some("L".into());
+        ui.hosts.push(Host { id: "fake".into(), address: "x".into(), remote: true, ..Default::default() });
+        ui.hosts.push(Host { id: "mine".into(), address: "local".into(), ..Default::default() });
+        let out = ui.keep_shared(&disk);
+        let s1 = out.hosts.iter().find(|h| h.id == "srv-h1").unwrap();
+        assert_eq!((s1.address.as_str(), s1.login.as_deref()), ("shared", Some("L")));
+        assert_eq!(out.hosts.len(), 2);
+        let mut emptied = out.clone();
+        emptied.hosts.clear();
+        assert_eq!(emptied.keep_shared(&out).hosts.len(), 1); // a delete in the window does not remove it
     }
 
     #[test]

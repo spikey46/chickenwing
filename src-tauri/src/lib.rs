@@ -3,6 +3,7 @@
 
 mod pty;
 mod secrets;
+mod server;
 mod store;
 
 use pty::Sessions;
@@ -15,8 +16,48 @@ fn load_store() -> Result<Store, String> {
 }
 
 #[tauri::command]
-fn save_store(store: Store) -> Result<(), String> {
-    store::save(&store)
+fn save_store(store: Store) -> Result<Store, String> {
+    let s = store.keep_shared(&store::load()?);
+    store::save(&s)?;
+    Ok(s)
+}
+
+#[derive(serde::Serialize)]
+struct Synced {
+    store: Store,
+    hosts: usize,
+    refused: usize,
+}
+
+fn synced(link: store::ServerLink) -> Result<Synced, String> {
+    let shared = server::fetch(&link)?;
+    let mut s = store::load()?; // after the request: saves made meanwhile are kept
+    s.server = Some(link);
+    let (hosts, refused) = server::apply(&mut s, shared);
+    store::save(&s)?;
+    Ok(Synced { store: s, hosts, refused })
+}
+
+#[tauri::command(async)]
+fn server_connect(url: String, email: String, password: String, code: String) -> Result<Synced, String> {
+    synced(server::login(&url, &email, &password, &code)?)
+}
+
+#[tauri::command(async)]
+fn server_sync() -> Result<Synced, String> {
+    synced(store::load()?.server.ok_or("No server is set up")?)
+}
+
+/// Signs out and removes the shared hosts from this computer.
+#[tauri::command(async)]
+fn server_disconnect() -> Result<Store, String> {
+    let mut s = store::load()?;
+    if let Some(link) = s.server.take() {
+        server::logout(&link);
+    }
+    server::apply(&mut s, Default::default());
+    store::save(&s)?;
+    Ok(s)
 }
 
 /// Hosts found in an import file, marked when they are already there; nothing is saved yet.
@@ -142,6 +183,9 @@ pub fn run() {
             load_store,
             save_store,
             preview_import,
+            server_connect,
+            server_sync,
+            server_disconnect,
             apply_import,
             export_backup,
             import_backup,

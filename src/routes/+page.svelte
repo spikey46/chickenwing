@@ -15,6 +15,7 @@
   import GroupEditor from "$lib/GroupEditor.svelte";
   import LoginsEditor from "$lib/LoginsEditor.svelte";
   import ImportPreview from "$lib/ImportPreview.svelte";
+  import ServerDialog from "$lib/ServerDialog.svelte";
   import Icon from "$lib/Icon.svelte";
   import WindowControls from "$lib/WindowControls.svelte";
   import { theme, applyTheme, toggleTheme } from "$lib/theme.svelte";
@@ -39,6 +40,16 @@
   let editingGroup = $state<Group | null>(null);
   let showLogins = $state(false);
   let toast = $state("");
+  let saves = 0;
+  let showServer = $state(false);
+  const SHARED = "Shared entries are managed on the server";
+  async function syncServer(quiet = false) {
+    try {
+      const r = await api.serverSync();
+      store = r.store;
+      if (!quiet) say(`Synced ${r.hosts} shared hosts${r.refused ? `, ${r.refused} unsafe entries refused` : ""}`);
+    } catch (e) { say(`Sync failed: ${e}`); }
+  }
   // a newer release on GitHub, checked once at start; being offline is not an error
   let update = $state<Update | null>(null);
   let updating = $state<number | null | false>(false); // false = idle, null = busy (size unknown), n = percent
@@ -189,7 +200,10 @@
     ctx = { x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 180) };
   }
   function connectPicked() { ctx = null; for (const h of picked) connect(h); }
-  function movePicked() { ctx = null; if (picked.length) moving = picked.map((h) => h.id); }
+  function movePicked() {
+    ctx = null;
+    if (picked.some((h) => h.remote)) return say(SHARED);
+    if (picked.length) moving = picked.map((h) => h.id); }
   function moveTo(gid: string | null) {
     if (!moving) return;
     const ids = new Set(moving);
@@ -217,7 +231,7 @@
     ctx = null;
     const copies: Host[] = [];
     for (const h of picked) {
-      const c = { ...($state.snapshot(h) as Host), id: crypto.randomUUID(), label: `${h.label} (copy)` };
+      const c = { ...($state.snapshot(h) as Host), remote: false, id: crypto.randomUUID(), label: `${h.label} (copy)` };
       store.hosts.splice(store.hosts.findIndex((x) => x.id === h.id) + 1, 0, c);
       copies.push(c);
     }
@@ -228,6 +242,7 @@
   function deletePicked() {
     ctx = null;
     if (!picked.length) return;
+    if (picked.some((h) => h.remote)) return say(SHARED);
     const ids = new Set(picked.map((h) => h.id));
     const before = $state.snapshot(store) as Store;
     const n = ids.size, first = picked[0].label;
@@ -282,6 +297,7 @@
     const gid = gctx.gid;
     gctx = null;
     const g = groupById.get(gid);
+    if (g?.remote) return say(SHARED);
     const before = $state.snapshot(store) as Store;
     const all = subtree(gid, store.groups);
     const n = store.hosts.filter((h) => all.has(h.group ?? "")).length;
@@ -307,7 +323,12 @@
   }
 
   async function persist() {
-    try { await api.save($state.snapshot(store) as Store); } catch (e) { say(`Save failed: ${e}`); }
+    const seq = ++saves;
+    try {
+      // the backend keeps shared entries as the server sent them: show what was really saved
+      const saved = await api.save($state.snapshot(store) as Store);
+      if (saved.server && seq === saves) store = saved;
+    } catch (e) { say(`Save failed: ${e}`); }
   }
 
   const colorOf = (h: Host | null) => (h ? groupById.get(h.group ?? "")?.color ?? "#6b7280" : "#6b7280");
@@ -546,7 +567,7 @@
 
   function onKey(e: KeyboardEvent) {
     const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select, .xterm");
-    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing) {
+    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing && !showServer) {
       if (e.key === "Escape") { sel.clear(); ctx = null; gctx = null; return; }
       if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") { e.preventDefault(); for (const h of flat) sel.add(h.id); return; }
       if (e.key === "Delete" && sel.size) { e.preventDefault(); deletePicked(); return; }
@@ -592,6 +613,7 @@
         .catch((e) => say(`Could not detect window decorations: ${e}`));
     }
     try { store = await api.load(); } catch (e) { say(`${e}`); }
+    if (isTauri() && store.server) syncServer(true); // offline: the hosts synced last stay
     if (isTauri()) checkUpdate().then((u) => (update = u)).catch(() => {});
   });
 </script>
@@ -612,7 +634,7 @@
     <div class="brand">
       <img src="/wing.png" width="30" height="30" alt="" draggable="false" />ChickenWing
     </div>
-    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving || importing)}>
+    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving || importing || showServer)}>
       <button class={["tab", { active: activeTab === "hosts" }]} onclick={() => (activeTab = "hosts")}>
         <Icon name="hosts" size={14} />Hosts
       </button>
@@ -675,6 +697,9 @@
               <Icon name="plus" />{updating === false ? (update.install ? "Update now" : "Update available") : `Updating${updating ? ` ${updating} %` : "…"}`}<span class="n">{update.version}</span>
             </button>
           {/if}
+          <button class="g" onclick={() => (showServer = true)} title={store.server ? `${store.server.email} · ${store.server.url}` : "Share hosts with a team"}>
+            <Icon name="hosts" />{store.server ? "Server" : "Connect to server"}
+          </button>
           <div class="credits">System OpenSSH <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noreferrer">GPL-3.0</a></div>
         </div>
       </aside>
@@ -932,6 +957,10 @@
 {#if importing}
   <ImportPreview source={importing.source} rows={importing.rows} sharedGroup={importing.sharedGroup}
                  onimport={applyImport} onclose={() => (importing = null)} />
+{/if}
+
+{#if showServer}
+  <ServerDialog link={store.server ?? null} onstore={(s) => (store = s)} onsync={() => syncServer()} {say} onclose={() => (showServer = false)} />
 {/if}
 
 {#if showLogins}
