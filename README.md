@@ -48,6 +48,12 @@ npm run tauri dev      # run in development
 npm run tauri build    # release build + packages
 ```
 
+## Made with AI
+
+Yes, absolutely. ChickenWing is 100 % vibecoded: written with AI, steered by a human with opinions about SSH clients.
+
+Why? Because we flocking can. 🐔
+
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
