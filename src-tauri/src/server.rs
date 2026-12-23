@@ -78,7 +78,7 @@ pub struct Shared {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct SharedGroup { id: i64, parent: Option<i64>, name: String, color: String, user: String, port: Option<u16>, jump: String, can_edit: bool }
+struct SharedGroup { id: i64, parent: Option<i64>, name: String, color: String, user: String, port: Option<u16>, jump: String, can_add: bool }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -146,7 +146,7 @@ pub fn apply(store: &mut Store, shared: Shared) -> (usize, usize) {
             port: g.port,
             jump: if safe { g.jump } else { String::new() },
             remote: true,
-            editable: g.can_edit,
+            editable: g.can_add,
             ..Default::default()
         });
     }
