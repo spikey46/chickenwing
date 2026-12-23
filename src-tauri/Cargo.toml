@@ -29,8 +29,8 @@ dirs = "6"
 csv = "1"
 parking_lot = "0.12"
 tauri-plugin-dialog = "2"
-# saved login passwords live in the OS keyring (Secret Service: GNOME Keyring / KWallet), never in hosts.json
-keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+# saved login passwords live in the OS keyring (Linux: Secret Service = GNOME Keyring / KWallet, Windows: Credential Manager), never in hosts.json
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
