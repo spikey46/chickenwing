@@ -321,6 +321,10 @@
     const copies: Host[] = [];
     for (const h of picked) {
       const c = { ...($state.snapshot(h) as Host), remote: false, id: crypto.randomUUID(), label: `${h.label} (copy)` };
+      if (h.remote) { // a copy of a shared host leaves the shared group, so take what it inherited along
+        const e = effective(h, store.groups);
+        Object.assign(c, { user: e.user, port: e.port, jump: e.jump, group: null });
+      }
       store.hosts.splice(store.hosts.findIndex((x) => x.id === h.id) + 1, 0, c);
       copies.push(c);
     }
@@ -922,7 +926,7 @@
                     </div>
                     <div class="card-actions">
                       <button class="icon" title="Connect" onclick={(e) => { e.stopPropagation(); connect(h); }}><Icon name="terminal" /></button>
-                      <button class="icon" title="Edit" onclick={(e) => { e.stopPropagation(); editing = h; }}><Icon name="edit" size={14} /></button>
+                      <button class="icon" title={h.remote ? "Your login" : "Edit"} onclick={(e) => { e.stopPropagation(); editing = h; }}><Icon name="edit" size={14} /></button>
                     </div>
                   </div>
                 {/each}
@@ -1026,22 +1030,33 @@
     {:else}
       <button onclick={connectPicked}>▶ Connect</button>
     {/if}
-    {#if picked.length === 1}<button onclick={editPicked}>✎ Edit</button>{/if}
-    <button onclick={movePicked}>⇢ Move{picked.length > 1 ? ` ${picked.length}` : ""} to group…</button>
-    <button onclick={duplicatePicked}>⧉ Duplicate{picked.length > 1 ? ` ${picked.length}` : ""}</button>
-    <hr />
-    <button class="danger" onclick={deletePicked}>🗑 Delete{picked.length > 1 ? ` ${picked.length}` : ""}</button>
+    {@const shared = picked.some((h) => h.remote)}
+    {#if picked.length === 1}<button onclick={editPicked}>{shared ? "🔑 Your login…" : "✎ Edit"}</button>{/if}
+    {#if !shared}<button onclick={movePicked}>⇢ Move{picked.length > 1 ? ` ${picked.length}` : ""} to group…</button>{/if}
+    <button onclick={duplicatePicked}>⧉ {shared ? "Copy to this computer" : "Duplicate"}{picked.length > 1 ? ` (${picked.length})` : ""}</button>
+    {#if !shared}
+      <hr />
+      <button class="danger" onclick={deletePicked}>🗑 Delete{picked.length > 1 ? ` ${picked.length}` : ""}</button>
+    {/if}
   </div>
 {/if}
 
 {#if gctx}
   <div class="ctx" style:left="{gctx.x}px" style:top="{gctx.y}px" role="menu" tabindex="-1"
        onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && (gctx = null)}>
-    <button onclick={editGroup}>✎ Edit / move group & login defaults…</button>
-    <button onclick={() => newSubgroup(gctx?.gid ?? null)}>＋ New subgroup…</button>
-    <hr />
-    <button onclick={() => deleteGroup(false)}>Delete group (keep its hosts)</button>
-    <button class="danger" onclick={() => deleteGroup(true)}>🗑 Delete group and its {gn} hosts</button>
+    {#if groupById.get(gctx.gid)?.remote}
+      <!-- shared: the server owns it; here only your login, and adding hosts if you may -->
+      <button onclick={editGroup}>🔑 Your login for this group…</button>
+      {#if groupById.get(gctx.gid)?.editable}
+        <button onclick={() => { selectedGroup = gctx!.gid; activeTab = "hosts"; gctx = null; addHost(); }}>＋ New host on the server…</button>
+      {/if}
+    {:else}
+      <button onclick={editGroup}>✎ Edit / move group & login defaults…</button>
+      <button onclick={() => newSubgroup(gctx?.gid ?? null)}>＋ New subgroup…</button>
+      <hr />
+      <button onclick={() => deleteGroup(false)}>Delete group (keep its hosts)</button>
+      <button class="danger" onclick={() => deleteGroup(true)}>🗑 Delete group and its {gn} hosts</button>
+    {/if}
   </div>
 {/if}
 
