@@ -39,6 +39,18 @@ Also: saved logins (user, key, password kept in the system keyring and typed in 
 SFTP panel · split panes · snippets · port-forwarding UI · encrypted sync (git / WebDAV) · light theme ·
 export to `~/.ssh/config` · packages (Flatpak, AppImage, deb/rpm)
 
+## Install
+
+Download from [Releases](https://github.com/spikey46/chickenwing/releases/latest): `.deb` / `.rpm` for Linux,
+`-setup.exe` for Windows, `.dmg` for macOS (Apple Silicon and Intel).
+
+The macOS build is not signed with an Apple Developer certificate, so macOS refuses it at first
+("damaged" or "unidentified developer"). After dragging it to Applications, run once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/ChickenWing.app
+```
+
 ## Build
 
 Requirements: Rust (stable), Node.js 20+, and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/)
