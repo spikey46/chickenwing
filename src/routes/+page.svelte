@@ -6,6 +6,8 @@
   import { isTauri } from "@tauri-apps/api/core";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { checkUpdate, type Update } from "$lib/update";
   import { api, newHost, newGroup, effective, target, groupPath, groupTree, subtree, type Group, type Host, type Login, type Store } from "$lib/api";
   import Terminal from "$lib/Terminal.svelte";
   import HostEditor from "$lib/HostEditor.svelte";
@@ -35,6 +37,8 @@
   let editingGroup = $state<Group | null>(null);
   let showLogins = $state(false);
   let toast = $state("");
+  // a newer release on GitHub, checked once at start; being offline is not an error
+  let update = $state<Update | null>(null);
   let importMenu = $state(false);
   let searchEl: HTMLInputElement;
   // multi-select (click, Ctrl+click, Shift+click) + right-click menu
@@ -484,6 +488,7 @@
         .catch((e) => say(`Could not detect window decorations: ${e}`));
     }
     try { store = await api.load(); } catch (e) { say(`${e}`); }
+    if (isTauri()) checkUpdate().then((u) => (update = u)).catch(() => {});
   });
 </script>
 
@@ -560,6 +565,11 @@
         <button class="g add-group" onclick={() => newSubgroup(null)}><Icon name="plus" />New group</button>
         <div class="side-foot">
           <button class="g" onclick={() => (showLogins = true)}><Icon name="key" />Saved logins<span class="n">{store.logins.length}</span></button>
+          {#if update}
+            <button class="g update" title="Open the download page" onclick={() => openUrl(update!.url).catch((e) => say(`${e}`))}>
+              <Icon name="plus" />Update available<span class="n">{update.version}</span>
+            </button>
+          {/if}
           <div class="credits">System OpenSSH <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noreferrer">GPL-3.0</a></div>
         </div>
       </aside>
@@ -922,6 +932,7 @@
   .n { margin-left: auto; font-size: 11px; color: var(--faint); }
   .side-foot { margin-top: auto; padding-top: 16px; }
   .side-foot .g { width: 100%; }
+  .side-foot .update { color: var(--accent); font-weight: 600; }
   .credits { display: flex; justify-content: space-between; gap: 6px; border-top: 1px solid var(--line);
     margin-top: 8px; padding: 12px 8px 2px; font-size: 10px; color: var(--faint); }
   .side-foot a { color: var(--faint); }
