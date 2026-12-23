@@ -18,7 +18,7 @@
   import Icon from "$lib/Icon.svelte";
   import WindowControls from "$lib/WindowControls.svelte";
   import { theme, applyTheme, toggleTheme } from "$lib/theme.svelte";
-  import { grid, leaf, split, remove, setRatio, measure, type Node, type Dir } from "$lib/layout";
+  import { grid, leaf, split, graft, remove, setRatio, measure, type Node, type Dir } from "$lib/layout";
 
   // a tab holds one or more panes; a tab with several panes is a "Coop"
   type Pane = { id: string; host: Host | null; ended: boolean };
@@ -345,6 +345,35 @@
     retitle(t);
     activeTab = tid;
   }
+  /** Moves every pane of tab `sid` into tab `tid`, next to its focused pane; the sessions keep running. */
+  function bringIn(tid: string, sid: string, dir: Dir = "row") {
+    const t = tabs.find((x) => x.id === tid), s = tabs.find((x) => x.id === sid);
+    if (!t || !s || t === s) return;
+    t.panes.push(...s.panes);
+    t.layout = graft(t.layout, t.focus, s.layout, dir);
+    t.focus = s.focus;
+    if (s.broadcast) t.broadcast = true;
+    tabs.splice(tabs.indexOf(s), 1);
+    tabGroups = tabGroups.filter((g) => tabs.some((x) => x.groupId === g.id));
+    retitle(t);
+    activeTab = tid;
+  }
+  /** Takes a pane out of its Coop into a tab of its own, still running. */
+  function popOut(tid: string, pid: string) {
+    const t = tabs.find((x) => x.id === tid);
+    const p = t?.panes.find((x) => x.id === pid);
+    if (!t || !p || t.panes.length < 2) return;
+    const i = t.panes.indexOf(p);
+    t.panes.splice(i, 1);
+    t.layout = remove(t.layout, pid) ?? leaf(t.panes[0].id);
+    if (t.focus === pid) t.focus = (t.panes[i] ?? t.panes[i - 1]).id;
+    retitle(t);
+    const n: Tab = { id: crypto.randomUUID(), title: "", color: "", panes: [p], focus: p.id, renamed: false,
+                     layout: leaf(p.id), groupId: t.groupId, broadcast: false };
+    retitle(n);
+    tabs.splice(tabs.indexOf(t) + 1, 0, n);
+    activeTab = n.id;
+  }
   const focusedHost = (t: Tab) => t.panes.find((p) => p.id === t.focus)?.host ?? t.panes[0].host;
 
   // dragging a divider between panes
@@ -366,6 +395,10 @@
   const pct = (v: number) => `${(v * 100).toFixed(4)}%`;
   const layouts = $derived(new Map(tabs.map((t) => [t.id, measure(t.layout)])));
   const full = { x: 0, y: 0, w: 1, h: 1 };
+  const activeT = $derived(tabs.find((t) => t.id === activeTab) ?? null);
+  // every pane of every tab, and which tab holds it (looked up live, so a moved pane follows its new tab)
+  const paneList = $derived(tabs.flatMap((t) => t.panes));
+  const tabOfPane = $derived(new Map(tabs.flatMap((t) => t.panes.map((p) => [p.id, t] as const))));
   const rectOf = (t: Tab, p: Pane) => layouts.get(t.id)?.panes.get(p.id) ?? full;
 
   // tab-group chip menu
@@ -396,11 +429,12 @@
   }
   const tgOf = (t: Tab) => (t.groupId ? tabGroups.find((g) => g.id === t.groupId) : undefined);
 
-  function tabAction(a: "dup" | "right" | "down" | "add" | "rename" | "others" | "close" | "broadcast") {
+  function tabAction(a: "dup" | "right" | "down" | "add" | "rename" | "others" | "close" | "broadcast", other?: string, dir: Dir = "row") {
     const t = tctxTab;
     tctx = null;
     if (!t) return;
-    if (a === "dup") openTab(t.panes.map((p) => p.host), t.groupId);
+    if (other) bringIn(t.id, other, dir);
+    else if (a === "dup") openTab(t.panes.map((p) => p.host), t.groupId);
     else if (a === "right" || a === "down") addPane(t.id, focusedHost(t), a === "right" ? "row" : "col");
     else if (a === "add") dialog = { kind: "add", tid: t.id, text: "" };
     else if (a === "broadcast") toggleBroadcast(t);
@@ -723,25 +757,26 @@
       </div>
     </section>
 
-    <!-- terminals (kept alive while hidden) -->
-    {#each tabs as t (t.id)}
-      <section class={["termwrap", "panes", { hidden: activeTab !== t.id, broadcast: t.broadcast }]}>
-        {#each t.panes as p (p.id)}
-          {@render paneView(t, p)}
-        {/each}
-        {#each layouts.get(t.id)?.dividers ?? [] as d (d.node)}
+    <!-- terminals (kept alive while hidden): one flat list keyed by pane, so a pane can move
+         to another tab (bring a tab in, pop a pane out) without restarting its session -->
+    <section class={["termwrap", "panes", { hidden: !activeT }]}>
+      {#each paneList as p (p.id)}
+        {#if tabOfPane.get(p.id)}{@render paneView(tabOfPane.get(p.id)!, p)}{/if}
+      {/each}
+      {#if activeT}
+        {#each layouts.get(activeT.id)?.dividers ?? [] as d (d.node)}
           <div class={["divider", d.dir]} role="separator" aria-orientation={d.dir === "row" ? "vertical" : "horizontal"}
                style:left={pct(d.rect.x)} style:top={pct(d.rect.y)}
                style:width={d.dir === "row" ? null : pct(d.rect.w)} style:height={d.dir === "col" ? null : pct(d.rect.h)}
-               onpointerdown={(e) => dragDivider(t, d, e)}></div>
+               onpointerdown={(e) => dragDivider(activeT!, d, e)}></div>
         {/each}
-      </section>
-    {/each}
+      {/if}
+    </section>
   </main>
 </div>
 
 {#snippet paneView(t: Tab, p: Pane)}
-  <div class={["pane", { focused: t.panes.length > 1 && t.focus === p.id, single: t.panes.length === 1 }]} role="presentation"
+  <div class={["pane", { focused: t.panes.length > 1 && t.focus === p.id, single: t.panes.length === 1, bc: t.broadcast, hidden: activeTab !== t.id }]} role="presentation"
        style:left={pct(rectOf(t, p).x)} style:top={pct(rectOf(t, p).y)}
        style:width={pct(rectOf(t, p).w)} style:height={pct(rectOf(t, p).h)}
        onfocusin={() => (t.focus = p.id)} onmousedown={() => (t.focus = p.id)}>
@@ -752,6 +787,7 @@
         {#if p.host}<span class="pane-addr">{target(effective(p.host, store.groups, store.logins))}</span>{/if}
         <span class="spacer"></span>
         <button class={["icon", "small", { on: t.broadcast }]} title="Cluck to all: type in every pane (Ctrl+Shift+B)" onclick={() => toggleBroadcast(t)}>📢</button>
+        <button class="icon small" title="Pop out into its own tab (stays connected)" onclick={() => popOut(t.id, p.id)}>⇱</button>
         <button class="icon small" title="Hatch right (split right) · Ctrl+Shift+D" onclick={() => { t.focus = p.id; addPane(t.id, p.host, "row"); }}>◫</button>
         <button class="icon small" title="Hatch below (split down) · Ctrl+Shift+S" onclick={() => { t.focus = p.id; addPane(t.id, p.host, "col"); }}>⊟</button>
         <button class="x" title="Close pane (Ctrl+Shift+W)" onclick={() => closePane(t.id, p.id)}>×</button>
@@ -808,6 +844,20 @@
     <button onclick={() => tabAction("right")}>🐣 Hatch right <kbd>Ctrl+Shift+D</kbd></button>
     <button onclick={() => tabAction("down")}>🐣 Hatch below <kbd>Ctrl+Shift+S</kbd></button>
     <button onclick={() => tabAction("add")}>＋ Hatch another host…</button>
+    {#if tabs.length > 1}
+      <div class="ctx-label">Bring an open tab in, still connected</div>
+      <div class="bring">
+        {#each tabs.filter((x) => x.id !== tctxTab.id) as o (o.id)}
+          <div class="bring-row">
+            <button class="bring-name" title="Bring {o.title} in, to the right" onclick={() => tabAction("dup", o.id, "row")}>
+              <span class="dot" style:background={o.color}></span>{o.title}
+            </button>
+            <button class="bring-dir" title="To the right" onclick={() => tabAction("dup", o.id, "row")}>◫</button>
+            <button class="bring-dir" title="Below" onclick={() => tabAction("dup", o.id, "col")}>⊟</button>
+          </div>
+        {/each}
+      </div>
+    {/if}
     {#if tctxTab.panes.length > 1}
       <button onclick={() => tabAction("broadcast")}>📢 {tctxTab.broadcast ? "Stop Cluck to all" : "Cluck to all"} <kbd>Ctrl+Shift+B</kbd></button>
     {/if}
@@ -957,7 +1007,7 @@
   .pane { position: absolute; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--term-bg);
     border: 1px solid var(--line); box-sizing: border-box; }
   .pane.single { border: 0; }
-  .panes.broadcast .pane:not(.single) { border-color: #eb575788; }
+  .pane.bc:not(.single) { border-color: #eb575788; }
   .divider { position: absolute; z-index: 3; }
   .divider.row { width: 8px; margin-left: -4px; cursor: col-resize; }
   .divider.col { height: 8px; margin-top: -4px; cursor: row-resize; }
@@ -1057,6 +1107,12 @@
   .ctx button:hover { background: var(--hover2); }
   .ctx .danger { color: #eb5757; }
   .ctx hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+  .ctx-label { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--faint); padding: 8px 10px 3px; }
+  .bring { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; }
+  .bring-row { display: flex; align-items: center; }
+  .ctx .bring-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bring-name .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .ctx .bring-dir { padding: 7px 8px; color: var(--muted); }
   .toast .undo { margin-left: 12px; background: transparent; border: 0; color: var(--accent); font-weight: 600; cursor: pointer; }
   .avatar { grid-area: avatar; width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-weight: 700;
     font-size: 12px; background: color-mix(in srgb, var(--group-color) 20%, var(--panel)); color: color-mix(in srgb, var(--group-color) 40%, var(--text)); }

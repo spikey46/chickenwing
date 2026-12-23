@@ -28,6 +28,7 @@ pseudo-terminal, so whatever works in your terminal works here.
 | 🐔 **Coop** | one tab with several SSH sessions side by side (split panes, drag the dividers) |
 | 🐣 **Hatch right / below** | split the focused pane right or down (`Ctrl+Shift+D` / `Ctrl+Shift+S`) |
 | **Flock** | a tab group: several hosts opened together under one coloured chip |
+| 🐔 **Bring a tab in** | right-click a tab: move another open tab into it as a split, still connected; ⇱ on a pane pops it back out into its own tab |
 | 📢 **Cluck to all** | type into every pane of a Coop at once (`Ctrl+Shift+B`) |
 | **flew the coop** | the session ended (Enter closes the tab; a clean exit closes it by itself) |
 

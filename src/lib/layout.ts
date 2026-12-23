@@ -34,6 +34,13 @@ export function split(root: Node, target: string, pane: string, dir: Dir): Node 
   return { ...root, a: split(root.a, target, pane, dir), b: split(root.b, target, pane, dir) };
 }
 
+/** Put a whole layout `sub` (another tab's panes) next to the leaf holding `target`. */
+export function graft(root: Node, target: string, sub: Node, dir: Dir): Node {
+  if (root.kind === "leaf")
+    return root.pane === target ? { kind: "split", id: nid(), dir, ratio: 0.5, a: root, b: sub } : root;
+  return { ...root, a: graft(root.a, target, sub, dir), b: graft(root.b, target, sub, dir) };
+}
+
 /** Remove a pane; its sibling takes the parent's place. Null when nothing is left. */
 export function remove(root: Node, pane: string): Node | null {
   if (root.kind === "leaf") return root.pane === pane ? null : root;
