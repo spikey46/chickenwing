@@ -786,9 +786,9 @@
           </button>
         {/if}
         <!-- the server is not public yet: only an existing connection is offered; bring "Connect to server" back with it -->
-        {#if store.server}
-          <button class="g" onclick={() => { peek = false; showServer = true; }} title="{store.server.email} · {store.server.url}">
-            <Icon name="hosts" />Server
+        {#if store.server || import.meta.env.DEV}
+          <button class="g" onclick={() => { peek = false; showServer = true; }} title={store.server ? `${store.server.email} · ${store.server.url}` : "Share hosts with a team"}>
+            <Icon name="hosts" />{store.server ? "Server" : "Connect to server"}
           </button>
         {/if}
         <div class="credits">System OpenSSH <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noreferrer">GPL-3.0</a></div>
