@@ -128,6 +128,49 @@
       sel.clear(); sel.add(h.id); anchor = h.id;
     }
   }
+  // rubber band: drag over the empty space of the dashboard to pick every card the box touches
+  let contentEl = $state<HTMLElement>();
+  let band = $state<{ x: number; y: number; w: number; h: number } | null>(null);
+  let banded = false; // the click that ends a drag must not clear the selection
+  function startBand(e: PointerEvent) {
+    const el = contentEl;
+    if (!el || e.button !== 0 || (e.target as HTMLElement).closest(".card, .toolbar, button, a, input")) return;
+    if (e.clientX >= el.getBoundingClientRect().left + el.clientWidth) return; // the scrollbar
+    // the start is kept in scrolled coordinates, so the box grows while the list scrolls under it
+    const sx = e.clientX, sy = e.clientY + el.scrollTop;
+    const base = e.ctrlKey || e.metaKey || e.shiftKey ? new Set(sel) : new Set<string>();
+    let last = e;
+    const update = () => {
+      const cy = last.clientY + el.scrollTop;
+      if (!band && Math.abs(last.clientX - sx) < 5 && Math.abs(cy - sy) < 5) return;
+      if (!band) { ctx = null; window.getSelection()?.removeAllRanges(); }
+      const box = { x: Math.min(sx, last.clientX), y: Math.min(sy, cy) - el.scrollTop, w: Math.abs(last.clientX - sx), h: Math.abs(cy - sy) };
+      band = box;
+      sel.clear();
+      for (const id of base) sel.add(id);
+      for (const c of el.querySelectorAll<HTMLElement>(".card[data-id]")) {
+        const r = c.getBoundingClientRect();
+        if (r.left < box.x + box.w && r.right > box.x && r.top < box.y + box.h && r.bottom > box.y) sel.add(c.dataset.id!);
+      }
+    };
+    const move = (ev: PointerEvent) => {
+      last = ev;
+      const r = el.getBoundingClientRect(); // scroll when the pointer leaves the list
+      if (ev.clientY < r.top + 24) el.scrollTop -= 18; else if (ev.clientY > r.bottom - 24) el.scrollTop += 18;
+      update();
+    };
+    const end = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      el.removeEventListener("scroll", update);
+      if (band) { band = null; banded = true; setTimeout(() => (banded = false)); }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    el.addEventListener("scroll", update);
+  }
   function openCtx(h: Host, e: MouseEvent) {
     e.preventDefault();
     if (!sel.has(h.id)) { sel.clear(); sel.add(h.id); anchor = h.id; }
@@ -574,7 +617,8 @@
         </div>
       </aside>
 
-      <div class="content" role="presentation" onclick={(e) => { if (!(e.target as HTMLElement).closest(".card, .toolbar")) sel.clear(); }}>
+      <div class={["content", { banding: !!band }]} role="presentation" bind:this={contentEl} onpointerdown={startBand}
+           onclick={(e) => { if (!banded && !(e.target as HTMLElement).closest(".card, .toolbar")) sel.clear(); }}>
         <div class="toolbar">
           <h1 title={viewName}>{viewName}</h1>
           {#if !firstRun}
@@ -622,7 +666,7 @@
               <div class="grid">
                 {#each s.hosts as h (h.id)}
                   {const address = $derived(target(effective(h, store.groups, store.logins)))}
-                  <div class={["card", { picked: sel.has(h.id), live: connectedIds.has(h.id) }]} role="button" tabindex="0"
+                  <div class={["card", { picked: sel.has(h.id), live: connectedIds.has(h.id) }]} role="button" tabindex="0" data-id={h.id}
                        title={connectedIds.has(h.id) ? "Connected · double-click for another session" : "Double-click to connect"}
                        onclick={(e) => clickCard(h, e)} oncontextmenu={(e) => openCtx(h, e)}
                        ondblclick={(e) => { if (!(e.target as HTMLElement).closest("button")) connect(h); }} onkeydown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) connect(h); }}>
@@ -816,6 +860,10 @@
   {/key}
 {/if}
 
+{#if band}
+  <div class="band" style:left="{band.x}px" style:top="{band.y}px" style:width="{band.w}px" style:height="{band.h}px"></div>
+{/if}
+
 {#if toast}
   <div class="toast">{toast}{#if undo}<button class="undo" onclick={undoDelete}>Undo</button>{/if}</div>
 {/if}
@@ -968,6 +1016,8 @@
   .card:focus { outline: none; }
   .card:focus-visible { outline: 2px solid var(--accent); }
   .card { user-select: none; }
+  .content.banding { user-select: none; cursor: crosshair; }
+  .band { position: fixed; z-index: 50; pointer-events: none; border: 1px solid var(--accent); background: var(--tint); border-radius: 3px; }
   .card.picked { border-color: var(--accent); background: var(--tint); }
   .card.live { border-color: #27ae6099; }
   .card.live.picked { border-color: var(--accent); }
