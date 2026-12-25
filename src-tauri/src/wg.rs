@@ -19,6 +19,7 @@ use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv6Address
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,6 +28,8 @@ use std::time::{Duration, Instant};
 pub const ENV: &str = "CHICKENWING_WG";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// A tunnel that no session uses any more is closed after this long.
+const IDLE: Duration = Duration::from_secs(60);
 const TCP_BUFFER: usize = 256 * 1024;
 
 // ---------------------------------------------------------------------------------------------
@@ -271,6 +274,16 @@ impl Stack {
     fn handshaken(&self) -> bool { self.tunn.stats().0.is_some() }
 }
 
+/// What a running tunnel tells the app about itself.
+#[derive(Default)]
+pub struct Live {
+    /// Sessions asked for and not ended yet.
+    open: AtomicUsize,
+    connected: AtomicBool,
+    rx: AtomicU64,
+    tx: AtomicU64,
+}
+
 // ---------------------------------------------------------------------------------------------
 // One tunnel = one thread that owns the stack and the connections going through it
 
@@ -303,10 +316,12 @@ struct Tunnel {
     next_port: u16,
     endpoint: String,
     has_v4: bool,
+    live: Arc<Live>,
 }
 
 /// Starts the tunnel thread. It ends when the returned sender is dropped.
-pub fn start(cfg: &Config) -> Result<Sender<Request>, String> {
+/// Whoever sends a request counts it in `Live::open` first; the thread counts it out.
+pub fn start(cfg: &Config) -> Result<(Sender<Request>, Arc<Live>), String> {
     let peer = cfg.endpoint.to_socket_addrs().ok().and_then(|mut a| a.next())
         .ok_or(format!("WireGuard endpoint {} cannot be resolved", cfg.endpoint))?;
     let bind: SocketAddr = if peer.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
@@ -316,10 +331,11 @@ pub fn start(cfg: &Config) -> Result<Sender<Request>, String> {
     // one server only: the stack is built with room for one
     let server = cfg.dns.iter().find(|d| d.is_ipv4() == has_v4).or(cfg.dns.first());
     let dns = server.map(|d| stack.sockets.add(dns::Socket::new(&[IpAddress::from(*d)], Vec::new())));
-    let mut t = Tunnel { stack, dns, conns: Vec::new(), next_port: 49152 + (random() % 16000) as u16, endpoint: cfg.endpoint.clone(), has_v4 };
+    let mut t = Tunnel { stack, dns, conns: Vec::new(), next_port: 49152 + (random() % 16000) as u16, endpoint: cfg.endpoint.clone(), has_v4, live: Arc::new(Live::default()) };
+    let live = t.live.clone();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new().name("wireguard".into()).spawn(move || t.run(rx)).map_err(|e| e.to_string())?;
-    Ok(tx)
+    Ok((tx, live))
 }
 
 fn refuse(mut stream: &TcpStream, why: &str) {
@@ -340,6 +356,10 @@ impl Tunnel {
                 }
             }
             busy |= self.stack.turn();
+            let (handshake, tx, rx, ..) = self.stack.tunn.stats();
+            self.live.connected.store(handshake.is_some(), Relaxed);
+            self.live.tx.store(tx as u64, Relaxed);
+            self.live.rx.store(rx as u64, Relaxed);
             if self.pump() {
                 busy = true;
                 self.stack.flush();
@@ -355,21 +375,23 @@ impl Tunnel {
     }
 
     fn open(&mut self, r: Request) {
-        if r.stream.set_nonblocking(true).is_err() { return; }
+        let _ = r.stream.set_nonblocking(true);
         let mut c = Conn { stream: r.stream, port: r.port, state: State::Dead, since: Instant::now(),
             to_local: Vec::new(), to_remote: Vec::new(), local_eof: false, remote_eof: false };
         match r.target {
             Target::Ip(ip) => self.connect(&mut c, IpAddress::from(ip)),
-            Target::Name(name) => {
-                let Some(h) = self.dns else { return refuse(&c.stream, "this VPN has no DNS server for host names") };
-                let kind = if self.has_v4 { smoltcp::wire::DnsQueryType::A } else { smoltcp::wire::DnsQueryType::Aaaa };
-                match self.stack.sockets.get_mut::<dns::Socket>(h).start_query(self.stack.iface.context(), &name, kind) {
-                    Ok(q) => c.state = State::Resolving(q),
-                    Err(_) => return refuse(&c.stream, &format!("{name} is not a host name the VPN's DNS can be asked for")),
+            Target::Name(name) => match self.dns {
+                None => refuse(&c.stream, "this VPN has no DNS server for host names"),
+                Some(h) => {
+                    let kind = if self.has_v4 { smoltcp::wire::DnsQueryType::A } else { smoltcp::wire::DnsQueryType::Aaaa };
+                    match self.stack.sockets.get_mut::<dns::Socket>(h).start_query(self.stack.iface.context(), &name, kind) {
+                        Ok(q) => c.state = State::Resolving(q),
+                        Err(_) => refuse(&c.stream, &format!("{name} is not a host name the VPN's DNS can be asked for")),
+                    }
                 }
-            }
+            },
         }
-        if !matches!(c.state, State::Dead) { self.conns.push(c); }
+        self.conns.push(c); // a refused one too: pump() counts it out
     }
 
     fn connect(&mut self, c: &mut Conn, ip: IpAddress) {
@@ -435,7 +457,9 @@ impl Tunnel {
                 State::Dead => {}
             }
         }
+        let before = conns.len();
         conns.retain(|c| !matches!(c.state, State::Dead));
+        self.live.open.fetch_sub(before - conns.len(), Relaxed);
         self.conns = conns;
         moved
     }
@@ -488,10 +512,29 @@ fn copy(c: &mut Conn, s: &mut tcp::Socket) -> bool {
 // ---------------------------------------------------------------------------------------------
 // The app side: a listener on 127.0.0.1 the helpers connect to, and the running tunnels
 
+struct Running {
+    tx: Sender<Request>,
+    live: Arc<Live>,
+    /// Since when no session uses it.
+    idle: Option<Instant>,
+}
+
+/// A running VPN, for the UI. One that is not running is not listed.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Status {
+    pub id: String,
+    /// The peer has answered; false = still trying.
+    pub connected: bool,
+    pub sessions: usize,
+    /// Bytes received and sent, encrypted.
+    pub rx: u64,
+    pub tx: u64,
+}
+
 struct Inner {
     env: String,
     token: String,
-    tunnels: Mutex<HashMap<String, Sender<Request>>>,
+    tunnels: Mutex<HashMap<String, Running>>,
     /// The config text of a VPN, by its id (from the keyring).
     config: Box<dyn Fn(&str) -> Option<String> + Send + Sync>,
 }
@@ -514,13 +557,36 @@ impl Vpns {
                 });
             }
         }).map_err(|e| e.to_string())?;
+        let me = vpns.clone();
+        std::thread::Builder::new().name("wireguard-idle".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(5));
+            me.close_idle(IDLE);
+        }).map_err(|e| e.to_string())?;
         Ok(vpns)
+    }
+
+    fn close_idle(&self, after: Duration) {
+        self.0.tunnels.lock().retain(|_, t| {
+            if t.live.open.load(Relaxed) > 0 { t.idle = None; return true; }
+            t.idle.get_or_insert_with(Instant::now).elapsed() < after
+        });
+    }
+
+    /// The VPNs that are running now.
+    pub fn status(&self) -> Vec<Status> {
+        self.0.tunnels.lock().iter().map(|(id, t)| Status {
+            id: id.clone(),
+            connected: t.live.connected.load(Relaxed),
+            sessions: t.live.open.load(Relaxed),
+            rx: t.live.rx.load(Relaxed),
+            tx: t.live.tx.load(Relaxed),
+        }).collect()
     }
 
     /// The value of `ENV` for a session that may use a VPN.
     pub fn env(&self) -> &str { &self.0.env }
 
-    /// Stops a VPN's tunnel (its config changed or it was deleted).
+    /// Stops a VPN's tunnel, which ends the sessions that go through it.
     pub fn stop(&self, id: &str) { self.0.tunnels.lock().remove(id); }
 
     /// One helper: "token vpn host port\n", then the tunnel thread takes over.
@@ -545,16 +611,16 @@ impl Vpns {
         };
         stream.set_read_timeout(None).map_err(|e| e.to_string())?;
         let request = Request { target, port, stream: stream.try_clone().map_err(|e| e.to_string())? };
-        self.tunnel(vpn)?.send(request).map_err(|_| "the VPN stopped".to_string())
-    }
-
-    fn tunnel(&self, id: &str) -> Result<Sender<Request>, String> {
+        // counted and sent under the lock, so the tunnel is not closed as idle in between
         let mut tunnels = self.0.tunnels.lock();
-        if let Some(t) = tunnels.get(id) { return Ok(t.clone()); }
-        let text = (self.0.config)(id).ok_or("this VPN's key is not on this computer: import its config again")?;
-        let t = start(&Config::parse(&text)?)?;
-        tunnels.insert(id.to_string(), t.clone());
-        Ok(t)
+        if !tunnels.contains_key(vpn) {
+            let text = (self.0.config)(vpn).ok_or("this VPN's key is not on this computer: import its config again")?;
+            let (tx, live) = start(&Config::parse(&text)?)?;
+            tunnels.insert(vpn.to_string(), Running { tx, live, idle: None });
+        }
+        let t = &tunnels[vpn];
+        t.live.open.fetch_add(1, Relaxed);
+        t.tx.send(request).map_err(|_| "the VPN stopped".to_string())
     }
 }
 
@@ -668,6 +734,7 @@ mod tests {
                     s.send_slice(&buf[..n].to_ascii_uppercase()).unwrap();
                 }
                 if greeted && !s.may_recv() { s.close(); }
+                if !s.is_open() { s.listen(22).unwrap(); greeted = false; } // ready for the next one
                 stack.flush();
                 if !busy { std::thread::sleep(Duration::from_millis(1)); }
             }
@@ -710,6 +777,11 @@ mod tests {
         let big = "chicken wing ".repeat(4000);
         s.write_all(big.as_bytes()).unwrap();
         assert_eq!(read_some(&mut s, big.len()), big.to_uppercase());
+        let st = vpns.status();
+        assert_eq!((st.len(), st[0].id.as_str(), st[0].connected, st[0].sessions), (1, "office", true, 1));
+        assert!(st[0].rx > 50_000 && st[0].tx > 50_000);
+        vpns.close_idle(Duration::ZERO);
+        assert_eq!(vpns.status().len(), 1); // in use: stays
         s.shutdown(std::net::Shutdown::Write).unwrap();
         assert_eq!(read_some(&mut s, 1), ""); // the far end closes after us
 
@@ -717,6 +789,17 @@ mod tests {
         assert!(read_some(&mut ask(format!("{token} office db.corp.lan 22\n")), 99).starts_with("ERR this VPN has no DNS"));
         assert!(read_some(&mut ask(format!("{token} home 10.9.0.1 22\n")), 99).starts_with("ERR this VPN's key is not on this computer"));
         assert!(read_some(&mut ask("wrong office 10.9.0.1 22\n".into()), 99).starts_with("ERR this session does not belong"));
+
+        // every session is over: the count is back to zero and the idle tunnel is closed
+        let t0 = Instant::now();
+        while vpns.status()[0].sessions > 0 && t0.elapsed() < Duration::from_secs(10) { std::thread::sleep(Duration::from_millis(10)); }
+        assert_eq!(vpns.status()[0].sessions, 0);
+        vpns.close_idle(Duration::from_secs(60));
+        assert_eq!(vpns.status().len(), 1); // not idle for long enough yet
+        vpns.close_idle(Duration::ZERO);
+        assert_eq!(vpns.status(), vec![]);
+        // and it comes back when a session needs it
+        assert_eq!(read_some(&mut ask(format!("{token} office 10.9.0.1 22\n")), 17), "OK\nSSH-2.0-test\r\n");
     }
 
     /// The whole way with the real programs: `ssh` runs the built app as its ProxyCommand and

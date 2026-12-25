@@ -9,7 +9,7 @@
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { checkUpdate, type Update } from "$lib/update";
-  import { api, newHost, newGroup, effective, target, groupPath, groupTree, subtree, type Candidate, type Group, type Host, type Login, type Store } from "$lib/api";
+  import { api, newHost, newGroup, effective, target, groupPath, groupTree, subtree, vpnOf, type Candidate, type Group, type Host, type Login, type Store, type VpnStatus } from "$lib/api";
   import Terminal from "$lib/Terminal.svelte";
   import HostEditor from "$lib/HostEditor.svelte";
   import GroupEditor from "$lib/GroupEditor.svelte";
@@ -369,6 +369,20 @@
     for (const h of store.hosts) if (h.login && !ids.has(h.login)) h.login = null;
     store.logins = ls;
     persist();
+  }
+  // which VPNs are running: asked for only while there is a VPN at all
+  let vpnLive = $state<VpnStatus[]>([]);
+  const refreshVpns = () => api.wgStatus().then((s) => (vpnLive = s)).catch(() => {});
+  $effect(() => {
+    if (!store.vpns.length) { vpnLive = []; return; }
+    refreshVpns();
+    const t = setInterval(refreshVpns, 2000);
+    return () => clearInterval(t);
+  });
+  const vpnOn = (id: string) => vpnLive.find((s) => s.id === id)?.connected ?? false;
+  async function disconnectVpn(id: string) {
+    await api.wgDisconnect(id).catch((e) => say(`${e}`));
+    refreshVpns();
   }
   const vpnUsage = (id: string) =>
     store.groups.filter((g) => g.vpn === id).length + store.hosts.filter((h) => h.vpn === id).length;
@@ -853,7 +867,7 @@
       <button class="g add-group" onclick={() => { peek = false; newSubgroup(null); }}><Icon name="plus" />New group</button>
       <div class="side-foot">
         <button class="g" onclick={() => { peek = false; showLogins = true; }}><Icon name="key" />Saved logins<span class="n">{store.logins.length}</span></button>
-        <button class="g" title="WireGuard inside ChickenWing, only for the sessions you pick" onclick={() => { peek = false; showVpns = true; }}><Icon name="shield" />VPNs<span class="n">{store.vpns.length}</span></button>
+        <button class="g" title="WireGuard inside ChickenWing, only for the sessions you pick" onclick={() => { peek = false; showVpns = true; }}><Icon name="shield" />VPNs<span class={["n", { "vpn-on": vpnLive.some((s) => s.connected) }]}>{vpnLive.length ? `${vpnLive.length} on` : store.vpns.length}</span></button>
         {#if update}
           <button class="g update" title={update.install ? "Download, install and restart ChickenWing" : "Open the download page"}
                   disabled={updating !== false} onclick={runUpdate}>
@@ -921,6 +935,7 @@
               <div class="grid">
                 {#each s.hosts as h (h.id)}
                   {const address = $derived(target(effective(h, store.groups, store.logins)))}
+                  {const vpn = $derived(vpnOf(h, store.groups, store.vpns))}
                   <div class={["card", { picked: sel.has(h.id), live: connectedIds.has(h.id) }]} role="button" tabindex="0" data-id={h.id}
                        title={connectedIds.has(h.id) ? "Connected · double-click for another session" : "Double-click to connect"}
                        onclick={(e) => clickCard(h, e)} oncontextmenu={(e) => openCtx(h, e)}
@@ -931,7 +946,12 @@
                     <div class="label" title={h.label}>{h.label}</div>
                     <div class="meta">
                       <div class="addr" title={address}>{address}</div>
-                      {#if h.tags.length}<div class="tags">{#each h.tags as t}<span>{t}</span>{/each}</div>{/if}
+                      {#if h.tags.length || vpn}
+                        <div class="tags">
+                          {#if vpn}<span class={["vpn", { on: vpnOn(vpn.id) }]} title={vpnOn(vpn.id) ? `Through the VPN ${vpn.name}, connected` : `Connects through the VPN ${vpn.name}`}><Icon name="shield" size={11} />{vpn.name}</span>{/if}
+                          {#each h.tags as t}<span>{t}</span>{/each}
+                        </div>
+                      {/if}
                     </div>
                     <div class="card-actions">
                       <button class="icon" title="Connect" onclick={(e) => { e.stopPropagation(); connect(h); }}><Icon name="terminal" /></button>
@@ -1004,7 +1024,7 @@
       <div class="pane-head">
         <span class="dot" style:background={p.ended ? "#6b7280" : colorOf(p.host)}></span>
         <span class="pane-title">{p.host?.label ?? "Local"}</span>
-        {#if p.host}<span class="pane-addr">{target(effective(p.host, store.groups, store.logins))}</span>{/if}
+        {#if p.host}<span class="pane-addr">{target(effective(p.host, store.groups, store.logins))}{vpnOf(p.host, store.groups, store.vpns) ? ` · VPN ${vpnOf(p.host, store.groups, store.vpns)?.name}` : ""}</span>{/if}
         <span class="spacer"></span>
         <button class={["icon", "small", { on: t.broadcast }]} title="Cluck to all: type in every pane (Ctrl+Shift+B)" onclick={() => toggleBroadcast(t)}>📢</button>
         <button class="icon small" title="Pop out into its own tab (stays connected)" onclick={() => popOut(t.id, p.id)}>⇱</button>
@@ -1155,7 +1175,7 @@
 {/if}
 
 {#if showVpns}
-  <VpnEditor vpns={store.vpns} usage={vpnUsage} onstore={(s) => (store = s)} onrename={renameVpn} onclose={() => (showVpns = false)} />
+  <VpnEditor vpns={store.vpns} live={vpnLive} ondisconnect={disconnectVpn} usage={vpnUsage} onstore={(s) => (store = s)} onrename={renameVpn} onclose={() => (showVpns = false)} />
 {/if}
 {#if showAbout}
   <About onclose={() => (showAbout = false)} />
@@ -1382,6 +1402,8 @@
   .addr { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     font-family: "JetBrains Mono", monospace; }
   .tags { display: flex; gap: 4px; margin-top: 7px; flex-wrap: wrap; }
+  .tags .vpn { display: inline-flex; align-items: center; gap: 3px; }
+  .tags .vpn.on, .n.vpn-on { color: #27ae60; }
   .tags span { font-size: 11px; background: var(--chip); color: var(--muted); padding: 1px 6px; border-radius: 4px; overflow-wrap: anywhere; }
   .card-actions { grid-area: actions; display: flex; }
   .card-actions .icon { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; color: var(--faint); }

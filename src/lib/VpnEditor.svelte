@@ -3,10 +3,13 @@
      SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
-  import { api, type Store, type Vpn } from "./api";
+  import { api, type Store, type Vpn, type VpnStatus } from "./api";
 
-  let { vpns, usage, onstore, onrename, onclose }: {
+  let { vpns, live, usage, onstore, onrename, ondisconnect, onclose }: {
     vpns: Vpn[];
+    /** The VPNs that are running now. */
+    live: VpnStatus[];
+    ondisconnect: (id: string) => void;
     usage: (id: string) => number;
     /** The store after a VPN was added or removed. */
     onstore: (s: Store) => void;
@@ -16,6 +19,11 @@
 
   let edit = $state<Vpn | null>(null);
   let error = $state("");
+
+  const size = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} kB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`);
+  const sessions = (n: number) => `${n} session${n === 1 ? "" : "s"}`;
+  const statusOf = (id: string) => live.find((s) => s.id === id);
+  const editLive = $derived(edit ? statusOf(edit.id) : undefined);
 
   async function add() {
     error = "";
@@ -46,9 +54,11 @@
   {#if !edit}
     <div class="list">
       {#each vpns as v (v.id)}
+        {const s = $derived(statusOf(v.id))}
         <button class="row" onclick={() => { edit = { ...v }; error = ""; }}>
-          <span class="name">{v.name}</span>
+          <span class="name"><span class={["dot", { on: s?.connected, trying: s && !s.connected }]}></span>{v.name}</span>
           <span class="meta">{v.endpoint} · {v.address}</span>
+          <span class="meta plain">{s ? (s.connected ? `Connected · ${sessions(s.sessions)} · ↓ ${size(s.rx)} ↑ ${size(s.tx)}` : "Connecting…") : "Off · connects when a session needs it"}</span>
           <span class="uses">{usage(v.id)} used</span>
         </button>
       {:else}
@@ -69,6 +79,14 @@
       </label>
       <label>Endpoint <input value={edit.endpoint} readonly /></label>
       <label>Address in the VPN <input value={edit.address} readonly /></label>
+      <div class="status">
+        <span class={["dot", { on: editLive?.connected, trying: editLive && !editLive.connected }]}></span>
+        <span>{editLive ? (editLive.connected ? `Connected · ${sessions(editLive.sessions)} · ↓ ${size(editLive.rx)} ↑ ${size(editLive.tx)}` : `Connecting… no answer from ${edit.endpoint} yet`) : "Off · connects when a session needs it"}</span>
+        {#if editLive}
+          <button type="button" class="ghost" title="Closes the tunnel now. It closes by itself a minute after its last session."
+                  onclick={() => edit && ondisconnect(edit.id)}>{editLive.sessions ? `Disconnect (ends ${sessions(editLive.sessions)})` : "Disconnect"}</button>
+        {/if}
+      </div>
       <p class="note">To change the keys or the endpoint, delete this VPN and import the new config.
         Do not run the same config in the WireGuard app at the same time: the two would take the connection from each other.</p>
       {#if error}<p class="err">{error}</p>{/if}
@@ -100,7 +118,13 @@
   .row:hover { border-color: var(--accent); }
   .name { font-weight: 600; }
   .meta { grid-column: 1; font-size: 11px; color: var(--muted); font-family: monospace; }
-  .uses { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-size: 11px; color: var(--faint); }
+  .meta.plain { font-family: inherit; color: var(--faint); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--line); flex: none; }
+  .dot.on { background: #27ae60; }
+  .dot.trying { background: #f2c94c; }
+  .status { display: flex; align-items: center; font-size: 12px; color: var(--muted); gap: 4px; }
+  .status button { margin-left: auto; }
+  .uses { grid-row: 1 / span 3; grid-column: 2; align-self: center; font-size: 11px; color: var(--faint); }
   .empty { color: var(--faint); font-size: 13px; }
   .err { color: #eb5757; font-size: 12px; margin: 0; }
   .actions { display: flex; gap: 8px; margin-top: auto; padding-top: 10px; }

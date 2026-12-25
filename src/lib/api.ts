@@ -89,6 +89,17 @@ export interface Login {
   has_password: boolean;
 }
 
+/** A VPN that is running now; one that is not running has no status. */
+export interface VpnStatus {
+  id: string;
+  /** The peer has answered; false = still trying. */
+  connected: boolean;
+  sessions: number;
+  /** Bytes received and sent. */
+  rx: number;
+  tx: number;
+}
+
 export interface Store {
   server?: ServerLink | null;
   version: number;
@@ -119,6 +130,9 @@ export const api = {
   /** Adds a VPN from a WireGuard config file; returns the store with it. */
   wgImport: (path: string) => invoke<Store>("wg_import", { path }),
   wgDelete: (id: string) => invoke<Store>("wg_delete", { id }),
+  wgStatus: () => invoke<VpnStatus[]>("wg_status"),
+  /** Closes the VPN's tunnel, and with it the sessions that go through it. */
+  wgDisconnect: (id: string) => invoke<void>("wg_disconnect", { id }),
   setPassword: (id: string, password: string) => invoke<void>("set_login_password", { id, password }),
   deletePassword: (id: string) => invoke<void>("delete_login_password", { id }),
   openLocal: (cols: number, rows: number) => invoke<string>("open_local", { cols, rows }),

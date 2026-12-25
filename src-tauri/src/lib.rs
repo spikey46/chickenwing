@@ -162,6 +162,18 @@ fn wg_import(path: String) -> Result<Store, String> {
     Ok(s)
 }
 
+/// The VPNs that are running now.
+#[tauri::command]
+fn wg_status(vpns: State<'_, Vpns>) -> Vec<wg::Status> {
+    vpns.inner().as_ref().map(|v| v.status()).unwrap_or_default()
+}
+
+/// Closes a VPN's tunnel, and with it the sessions that go through it.
+#[tauri::command]
+fn wg_disconnect(vpns: State<'_, Vpns>, id: String) {
+    if let Some(v) = vpns.inner() { v.stop(&id); }
+}
+
 /// Removes a VPN, its keys, and the pick of it on groups and hosts.
 #[tauri::command]
 fn wg_delete(vpns: State<'_, Vpns>, id: String) -> Result<Store, String> {
@@ -263,6 +275,8 @@ pub fn run() {
             ssh_command,
             wg_import,
             wg_delete,
+            wg_status,
+            wg_disconnect,
             open_ssh,
             open_local,
             set_login_password,
