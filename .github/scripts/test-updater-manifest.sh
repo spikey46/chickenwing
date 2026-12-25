@@ -8,7 +8,8 @@ cd "$tmp"
 mkdir -p dist/windows dist/macos
 printf 'test installer' > dist/windows/ChickenWing-x64-setup.exe
 printf 'test win signature' > dist/windows/ChickenWing-x64-setup.exe.sig
-run() { bash "$script" dist "$1"; }
+# The refusals below are the point of this test: shown as plain lines, not as GitHub annotations.
+run() { bash "$script" dist "$1" 2>&1 | sed -E 's/^::(error|warning)::/(expected \1) /'; }
 expect_failure() {
   if run "$1"; then echo "Unexpected success: $1" >&2; exit 1; fi
 }

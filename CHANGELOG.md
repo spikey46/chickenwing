@@ -2,6 +2,13 @@
 
 What changed in each release of ChickenWing. The app shows this list under About.
 
+## 0.4.7 - 2026-12-25
+
+- WireGuard inside ChickenWing: import a .conf under VPNs and pick the VPN on a host or a group. Only those sessions go through it; the rest of the computer does not use it and nothing is installed in the system
+- VPN status (connected, sessions, traffic), disconnect, and a mark on the host cards; an unused VPN closes by itself after a minute
+- About, with the version and this list of changes
+- Not yet: a VPN together with a jump host, and configs with more than one peer
+
 ## 0.4.6 - 2026-12-25
 
 - Add a host straight to the server: "Save to" in New host

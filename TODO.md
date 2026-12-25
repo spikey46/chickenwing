@@ -2,7 +2,7 @@
 
 ## App
 
-- [ ] WireGuard inside the app (branch `wireguard`): works for a host or group with one peer. Still to do: together with a jump host, more than one peer, test on Windows and macOS
+- [ ] WireGuard inside the app (since 0.4.7): together with a jump host, more than one peer, test on Windows and macOS
 - [ ] SFTP panel
 - [ ] Snippets
 - [ ] Port-forwarding UI
