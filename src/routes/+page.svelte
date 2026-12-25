@@ -1290,8 +1290,8 @@
     background: var(--bg); color: var(--text); font-size: 13px; }
   .side-none { padding: 6px 10px; font-size: 12px; color: var(--faint); }
   .g.host { min-height: 28px; padding-top: 5px; padding-bottom: 5px; font-size: 12px; }
-  .live { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-  .live.on { background: #6fcf97; }
+  span.live { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  span.live.on { background: #6fcf97; }
   .source-row { display: flex; align-items: center; gap: 2px; margin-top: 10px; }
   .source-row .source { flex: 1; min-width: 0; }
   .sync { display: flex; flex-shrink: 0; padding: 6px; background: transparent; border: 0; border-radius: 6px; color: var(--muted); }
