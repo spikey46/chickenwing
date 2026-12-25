@@ -25,6 +25,8 @@ pub struct Group {
     pub jump: String,
     /// Put in front of the host's own extra arguments.
     pub extra_args: Vec<String>,
+    /// VPN (id in `Store::vpns`) the group's hosts connect through.
+    pub vpn: Option<String>,
     /// Comes from ChickenWing Server: read-only here, except the login.
     pub remote: bool,
     /// shared group you may add hosts to
@@ -53,6 +55,8 @@ pub struct Host {
     pub jump: String,
     /// Saved login (user / key / password) for this host; None = inherit.
     pub login: Option<String>,
+    /// VPN (id in `Store::vpns`) this host connects through; None = inherit.
+    pub vpn: Option<String>,
     /// Comes from ChickenWing Server: read-only here, except the login.
     pub remote: bool,
 }
@@ -68,6 +72,19 @@ pub struct Login {
     pub has_password: bool,
 }
 
+/// A WireGuard VPN that runs inside the app. What is here is for display; the config itself,
+/// with its keys, is in the OS keyring under "wg-<id>".
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Vpn {
+    pub id: String,
+    pub name: String,
+    /// host:port of the peer.
+    pub endpoint: String,
+    /// Our address(es) inside the tunnel.
+    pub address: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Store {
@@ -75,6 +92,7 @@ pub struct Store {
     pub groups: Vec<Group>,
     pub hosts: Vec<Host>,
     pub logins: Vec<Login>,
+    pub vpns: Vec<Vpn>,
     /// The ChickenWing Server the `remote` entries come from.
     pub server: Option<ServerLink>,
 }
@@ -205,6 +223,10 @@ impl Store {
             new_logins.push(l.id.clone());
             self.logins.push(l);
         }
+        // a backup carries no keys: such a VPN is listed, and says so when it is used
+        for v in other.vpns {
+            if !v.id.is_empty() && !self.vpns.iter().any(|x| x.id == v.id) { self.vpns.push(v); }
+        }
         for g in other.groups {
             if g.id.is_empty() || self.groups.iter().any(|x| x.id == g.id) { continue; }
             self.groups.push(g);
@@ -228,20 +250,30 @@ impl Store {
         for g in &mut self.groups {
             if g.parent.as_ref().is_some_and(|p| !ids.contains(p)) { g.parent = None; }
         }
+        let vpns: HashSet<&str> = self.vpns.iter().map(|v| v.id.as_str()).collect();
+        for g in &mut self.groups {
+            if g.vpn.as_ref().is_some_and(|v| !vpns.contains(v.as_str())) { g.vpn = None; }
+        }
         for h in &mut self.hosts {
             if h.group.as_ref().is_some_and(|g| !ids.contains(g)) { h.group = None; }
+            if h.vpn.as_ref().is_some_and(|v| !vpns.contains(v.as_str())) { h.vpn = None; }
         }
     }
 
     /// What the window wants saved, on top of what is on disk: shared entries and the server
-    /// link stay as they are on disk; of a shared entry only the picked login is taken.
+    /// link stay as they are on disk; of a shared entry only the picked login and VPN are taken.
     pub fn keep_shared(mut self, disk: &Store) -> Store {
-        let group_logins: std::collections::HashMap<&str, &Option<String>> = self.groups.iter().map(|g| (g.id.as_str(), &g.login)).collect();
-        let host_logins: std::collections::HashMap<&str, &Option<String>> = self.hosts.iter().map(|h| (h.id.as_str(), &h.login)).collect();
-        let groups: Vec<Group> = disk.groups.iter().filter(|g| g.remote)
-            .map(|g| Group { login: group_logins.get(g.id.as_str()).map_or_else(|| g.login.clone(), |l| (*l).clone()), ..g.clone() }).collect();
-        let hosts: Vec<Host> = disk.hosts.iter().filter(|h| h.remote)
-            .map(|h| Host { login: host_logins.get(h.id.as_str()).map_or_else(|| h.login.clone(), |l| (*l).clone()), ..h.clone() }).collect();
+        type Picked<'a> = std::collections::HashMap<&'a str, (&'a Option<String>, &'a Option<String>)>;
+        let of_groups: Picked = self.groups.iter().map(|g| (g.id.as_str(), (&g.login, &g.vpn))).collect();
+        let of_hosts: Picked = self.hosts.iter().map(|h| (h.id.as_str(), (&h.login, &h.vpn))).collect();
+        let groups: Vec<Group> = disk.groups.iter().filter(|g| g.remote).map(|g| {
+            let (login, vpn) = of_groups.get(g.id.as_str()).map_or((g.login.clone(), g.vpn.clone()), |(l, v)| ((*l).clone(), (*v).clone()));
+            Group { login, vpn, ..g.clone() }
+        }).collect();
+        let hosts: Vec<Host> = disk.hosts.iter().filter(|h| h.remote).map(|h| {
+            let (login, vpn) = of_hosts.get(h.id.as_str()).map_or((h.login.clone(), h.vpn.clone()), |(l, v)| ((*l).clone(), (*v).clone()));
+            Host { login, vpn, ..h.clone() }
+        }).collect();
         self.groups.retain(|g| !g.remote);
         self.hosts.retain(|h| !h.remote);
         self.groups.extend(groups);
@@ -481,6 +513,7 @@ pub fn resolve_full(h: &Host, groups: &[Group], logins: &[Login]) -> (Host, Opti
     r.identity = pick(|l| l.2.clone(), |x| x.identity.clone());
     r.port = levels.iter().find_map(|l| l.1);
     r.jump = levels.iter().map(|l| l.3.clone()).find(|v| !v.is_empty()).unwrap_or_default();
+    r.vpn = h.vpn.clone().or_else(|| chain.iter().find_map(|g| g.vpn.clone()));
     r.extra_args = chain.iter().rev().flat_map(|g| g.extra_args.iter().cloned()).chain(h.extra_args.iter().cloned()).collect();
     let pw = levels.iter().find_map(|l| l.4).filter(|l| l.has_password).map(|l| l.id.clone());
     if pw.is_some() {
@@ -584,6 +617,21 @@ mod tests {
         let mut emptied = out.clone();
         emptied.hosts.clear();
         assert_eq!(emptied.keep_shared(&out).hosts.len(), 1); // a delete in the window does not remove it
+    }
+
+    #[test]
+    fn vpn_comes_from_the_nearest_level_and_a_deleted_one_is_unpicked() {
+        let mut s = Store { vpns: vec![Vpn { id: "office".into(), ..Default::default() }, Vpn { id: "lab".into(), ..Default::default() }], ..Default::default() };
+        s.groups.push(Group { id: "top".into(), vpn: Some("office".into()), ..Default::default() });
+        s.groups.push(Group { id: "sub".into(), parent: Some("top".into()), ..Default::default() });
+        s.hosts.push(Host { id: "a".into(), group: Some("sub".into()), ..Default::default() });
+        s.hosts.push(Host { id: "b".into(), group: Some("sub".into()), vpn: Some("lab".into()), ..Default::default() });
+        s.hosts.push(Host { id: "c".into(), ..Default::default() });
+        let vpn = |s: &Store, i: usize| resolve_full(&s.hosts[i], &s.groups, &s.logins).0.vpn;
+        assert_eq!((vpn(&s, 0).as_deref(), vpn(&s, 1).as_deref(), vpn(&s, 2)), (Some("office"), Some("lab"), None));
+        s.vpns.remove(0);
+        s.drop_dangling();
+        assert_eq!((vpn(&s, 0), vpn(&s, 1).as_deref()), (None, Some("lab")));
     }
 
     #[test]

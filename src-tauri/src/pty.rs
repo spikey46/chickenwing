@@ -39,6 +39,7 @@ impl Sessions {
         cols: u16,
         rows: u16,
         secret: Option<String>,
+        env: &[(&str, &str)],
     ) -> Result<String, String> {
         let pty = native_pty_system();
         let pair = pty
@@ -48,6 +49,7 @@ impl Sessions {
         cmd.args(args);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        for (k, v) in env { cmd.env(k, v); }
         if let Some(home) = dirs::home_dir() {
             cmd.cwd(home);
         }

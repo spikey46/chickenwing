@@ -2,12 +2,13 @@
      SPDX-License-Identifier: GPL-3.0-or-later -->
 <script lang="ts">
   import { untrack } from "svelte";
-  import { api, effective, groupChain, groupTree, loginOf, type Group, type Host, type Login } from "./api";
+  import { api, effective, groupChain, groupTree, loginOf, vpnOf, type Group, type Host, type Login, type Vpn } from "./api";
 
   let {
     host,
     groups,
     logins = [],
+    vpns = [],
     isNew = false,
     server = null,
     toServer = false,
@@ -18,6 +19,7 @@
     host: Host;
     groups: Group[];
     logins?: Login[];
+    vpns?: Vpn[];
     isNew?: boolean;
     server?: string | null; // address of the connected server
     toServer?: boolean; // where a new host goes by default
@@ -46,6 +48,7 @@
   // what the host would get if its own fields were empty (groups + logins), for the placeholders
   const grp = $derived(effective({ ...h, user: "", port: null, identity: "", jump: "", extra_args: [] } as Host, groups, logins));
   const inheritedLogin = $derived(loginOf({ login: null, group: h.group }, groups, logins).login);
+  const inheritedVpn = $derived(vpnOf({ vpn: null, group: h.group }, groups, vpns));
   const from = (v: string | number | null | undefined, fallback: string) => (v ? `${v} (from group)` : fallback);
 
   $effect(() => {
@@ -86,7 +89,7 @@
     </label>
   {/if}
 
-  {#if h.remote}<p class="shared">Shared from the server: only your login can be changed here.</p>{/if}
+  {#if h.remote}<p class="shared">Shared from the server: only your login and VPN can be changed here.</p>{/if}
   <fieldset disabled={h.remote}>
   <label>Address <span class="hint">alias from ~/.ssh/config, hostname or IP</span>
     <!-- svelte-ignore a11y_autofocus -->
@@ -110,6 +113,14 @@
       {#each logins as l (l.id)}<option value={l.id}>{l.name}{l.user ? ` (${l.user})` : ""}{l.has_password ? " 🔒" : ""}</option>{/each}
     </select>
   </label>
+  {#if vpns.length}
+    <label>VPN <span class="hint">WireGuard inside ChickenWing, only for this session</span>
+      <select bind:value={h.vpn}>
+        <option value={null}>{inheritedVpn ? `— from group: ${inheritedVpn.name} —` : "— none —"}</option>
+        {#each vpns as v (v.id)}<option value={v.id}>{v.name}</option>{/each}
+      </select>
+    </label>
+  {/if}
   <fieldset disabled={h.remote}>
   {#if !shared}
     <label>Key / certificate <span class="hint">-i</span>

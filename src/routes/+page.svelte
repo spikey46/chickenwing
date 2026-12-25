@@ -17,6 +17,7 @@
   import ImportPreview from "$lib/ImportPreview.svelte";
   import ServerDialog from "$lib/ServerDialog.svelte";
   import About from "$lib/About.svelte";
+  import VpnEditor from "$lib/VpnEditor.svelte";
   import Icon from "$lib/Icon.svelte";
   import WindowControls from "$lib/WindowControls.svelte";
   import { theme, applyTheme, toggleTheme } from "$lib/theme.svelte";
@@ -31,7 +32,7 @@
   let tabGroups = $state<TabGroup[]>([]);
   let tgctx = $state<{ x: number; y: number; gid: string } | null>(null);
 
-  let store = $state<Store>({ version: 2, groups: [], hosts: [], logins: [] });
+  let store = $state<Store>({ version: 2, groups: [], hosts: [], logins: [], vpns: [] });
   let tabs = $state<Tab[]>([]);
   let activeTab = $state<string>("hosts");
   let customTitlebar = $state(false);
@@ -101,6 +102,7 @@
   let saves = 0;
   let showServer = $state(false);
   let showAbout = $state(false);
+  let showVpns = $state(false);
   const SHARED = "Shared entries are managed on the server";
   let syncing = $state(false);
   async function syncServer(quiet = false) {
@@ -367,6 +369,12 @@
     for (const h of store.hosts) if (h.login && !ids.has(h.login)) h.login = null;
     store.logins = ls;
     persist();
+  }
+  const vpnUsage = (id: string) =>
+    store.groups.filter((g) => g.vpn === id).length + store.hosts.filter((h) => h.vpn === id).length;
+  function renameVpn(id: string, name: string) {
+    const v = store.vpns.find((x) => x.id === id);
+    if (v) { v.name = name; persist(); }
   }
   const loginUsage = (id: string) =>
     store.groups.filter((g) => g.login === id).length + store.hosts.filter((h) => h.login === id).length;
@@ -673,7 +681,7 @@
     if (hctx && e.key === "Escape") { hctx = null; return; }
     if (peek && e.key === "Escape" && !ctx && !gctx) { e.preventDefault(); closePeek(); return; }
     const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select, .xterm");
-    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing && !showServer && !showAbout) {
+    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing && !showServer && !showAbout && !showVpns) {
       if (e.key === "Escape") { sel.clear(); ctx = null; gctx = null; return; }
       if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") { e.preventDefault(); for (const h of flat) sel.add(h.id); return; }
       if (e.key === "Delete" && sel.size) { e.preventDefault(); deletePicked(); return; }
@@ -742,7 +750,7 @@
       <img src="/wing.png" width="30" height="30" alt="" draggable="false" /><span class="brand-name">ChickenWing</span>
       <button class="side-btn" title="{pinned || peek ? 'Close' : 'Open'} the left bar (Ctrl+Shift+L)" aria-expanded={pinned || peek} onclick={toggleSide}><Icon name="sidebar" /></button>
     </div>
-    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving || importing || showServer || showAbout)}>
+    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving || importing || showServer || showAbout || showVpns)}>
       <button class={["tab", { active: activeTab === "hosts" }]} onclick={() => (activeTab = "hosts")}>
         <Icon name="hosts" size={14} />Hosts
       </button>
@@ -845,6 +853,7 @@
       <button class="g add-group" onclick={() => { peek = false; newSubgroup(null); }}><Icon name="plus" />New group</button>
       <div class="side-foot">
         <button class="g" onclick={() => { peek = false; showLogins = true; }}><Icon name="key" />Saved logins<span class="n">{store.logins.length}</span></button>
+        <button class="g" title="WireGuard inside ChickenWing, only for the sessions you pick" onclick={() => { peek = false; showVpns = true; }}><Icon name="shield" />VPNs<span class="n">{store.vpns.length}</span></button>
         {#if update}
           <button class="g update" title={update.install ? "Download, install and restart ChickenWing" : "Open the download page"}
                   disabled={updating !== false} onclick={runUpdate}>
@@ -1015,7 +1024,7 @@
 
 {#if editing}
   {#key editing.id}
-  <HostEditor host={editing} groups={store.groups} logins={store.logins} onsave={saveHost} toServer={newToServer}
+  <HostEditor host={editing} groups={store.groups} logins={store.logins} vpns={store.vpns} onsave={saveHost} toServer={newToServer}
               isNew={!store.hosts.some((x) => x.id === editing?.id)} server={store.server ? store.server.url.replace(/^https?:\/\//, "") : null} oncancel={() => (editing = null)}
               ondelete={store.hosts.some((x) => x.id === editing?.id) ? deleteHost : null} />
   {/key}
@@ -1145,6 +1154,9 @@
                  onimport={applyImport} onclose={() => (importing = null)} />
 {/if}
 
+{#if showVpns}
+  <VpnEditor vpns={store.vpns} usage={vpnUsage} onstore={(s) => (store = s)} onrename={renameVpn} onclose={() => (showVpns = false)} />
+{/if}
 {#if showAbout}
   <About onclose={() => (showAbout = false)} />
 {/if}
@@ -1158,7 +1170,7 @@
 
 {#if editingGroup}
   {#key editingGroup.id}
-    <GroupEditor group={editingGroup} groups={store.groups} logins={store.logins} hostCount={counts.get(editingGroup.id) ?? 0} onsave={saveGroup}
+    <GroupEditor group={editingGroup} groups={store.groups} logins={store.logins} vpns={store.vpns} hostCount={counts.get(editingGroup.id) ?? 0} onsave={saveGroup}
                  oncancel={() => (editingGroup = null)} />
   {/key}
 {/if}

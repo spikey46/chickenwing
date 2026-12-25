@@ -32,6 +32,8 @@ export interface Group {
   identity: string;
   jump: string;
   extra_args: string[];
+  /** VPN the group's hosts connect through. */
+  vpn: string | null;
 }
 
 /** A host found in an import file, before it is added. */
@@ -66,6 +68,16 @@ export interface Host {
   identity: string;
   jump: string;
   login: string | null;
+  /** VPN this host connects through; null = from its group. */
+  vpn: string | null;
+}
+
+/** A WireGuard VPN that runs inside the app; its keys are in the OS keyring, never here. */
+export interface Vpn {
+  id: string;
+  name: string;
+  endpoint: string;
+  address: string;
 }
 
 /** A saved login; the password is in the OS keyring, never here. */
@@ -83,6 +95,7 @@ export interface Store {
   groups: Group[];
   hosts: Host[];
   logins: Login[];
+  vpns: Vpn[];
 }
 
 export const api = {
@@ -103,6 +116,9 @@ export const api = {
   sshCommand: (host: Host, groups: Group[], logins: Login[]) => invoke<string>("ssh_command", { host, groups, logins }),
   openSsh: (host: Host, groups: Group[], logins: Login[], cols: number, rows: number) =>
     invoke<string>("open_ssh", { host, groups, logins, cols, rows }),
+  /** Adds a VPN from a WireGuard config file; returns the store with it. */
+  wgImport: (path: string) => invoke<Store>("wg_import", { path }),
+  wgDelete: (id: string) => invoke<Store>("wg_delete", { id }),
   setPassword: (id: string, password: string) => invoke<void>("set_login_password", { id, password }),
   deletePassword: (id: string) => invoke<void>("delete_login_password", { id }),
   openLocal: (cols: number, rows: number) => invoke<string>("open_local", { cols, rows }),
@@ -125,6 +141,7 @@ export function newHost(group: string | null = null): Host {
     identity: "",
     jump: "",
     login: null,
+    vpn: null,
   };
 }
 
@@ -133,7 +150,7 @@ export function newLogin(): Login {
 }
 
 export function newGroup(name: string, color: string, parent: string | null = null): Group {
-  return { id: crypto.randomUUID(), name, color, parent, login: null, user: "", port: null, identity: "", jump: "", extra_args: [] };
+  return { id: crypto.randomUUID(), name, color, parent, login: null, user: "", port: null, identity: "", jump: "", extra_args: [], vpn: null };
 }
 
 /** The group and its parents, nearest first (cycle-safe). */
@@ -197,6 +214,12 @@ export function loginOf(h: { login: string | null; group: string | null }, group
   if (h.login) return { login: logins.find((l) => l.id === h.login), inherited: false };
   for (const g of groupChain(h.group, groups)) if (g.login) return { login: logins.find((l) => l.id === g.login), inherited: true };
   return { inherited: false };
+}
+
+/** The nearest VPN of a host (own, then its groups). */
+export function vpnOf(h: { vpn: string | null; group: string | null }, groups: Group[], vpns: Vpn[]): Vpn | undefined {
+  const id = h.vpn ?? groupChain(h.group, groups).find((g) => g.vpn)?.vpn;
+  return id ? vpns.find((v) => v.id === id) : undefined;
 }
 
 /** Short user@host:port line for a card. Empty user/port = decided by ~/.ssh/config. */

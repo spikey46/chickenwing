@@ -5,10 +5,23 @@ mod pty;
 mod secrets;
 mod server;
 mod store;
+mod wg;
 
 use pty::Sessions;
 use store::Store;
 use tauri::{AppHandle, State};
+
+/// The WireGuard tunnels of this run; None when the app could not open its local listener.
+type Vpns = Option<wg::Vpns>;
+
+/// `wg-pipe` mode of the program (see main.rs).
+pub fn wg_pipe(args: &[String]) -> i32 {
+    wg::pipe(args)
+}
+
+fn wg_secret(id: &str) -> String {
+    format!("wg-{id}")
+}
 
 #[tauri::command]
 fn load_store() -> Result<Store, String> {
@@ -54,8 +67,10 @@ fn server_add_host(host: store::Host, new_group: String) -> Result<Synced, Strin
     let id = server::add_host(&link.url, &server::session()?, &host, &new_group)?;
     // it exists on the server from here on: say so, or a retry would add it twice
     let mut done = synced(link).map_err(|e| format!("Added on the server, but syncing failed: {e}"))?;
-    if let (Some(login), Some(h)) = (host.login, done.store.hosts.iter_mut().find(|h| h.id == id)) {
-        h.login = Some(login);
+    // the login and the VPN are picked on this computer: the server does not hold them
+    if let Some(h) = done.store.hosts.iter_mut().find(|h| h.id == id).filter(|_| host.login.is_some() || host.vpn.is_some()) {
+        h.login = host.login;
+        h.vpn = host.vpn;
         store::save(&done.store)?;
     }
     Ok(done)
@@ -126,13 +141,44 @@ fn ssh_command(host: store::Host, groups: Vec<store::Group>, logins: Vec<store::
         let name = logins.iter().find(|l| l.id == id).map(|l| l.name.as_str()).unwrap_or("?");
         s.push_str(&format!("   # password from login \"{name}\""));
     }
+    if let Some(id) = &h.vpn {
+        let name = store::load().ok().and_then(|s| s.vpns.into_iter().find(|v| &v.id == id)).map(|v| v.name).unwrap_or("?".into());
+        s.push_str(&format!("   # through VPN \"{name}\""));
+    }
     s
+}
+
+/// Adds a WireGuard VPN from a config file. The config, with its keys, goes to the OS keyring.
+#[tauri::command]
+fn wg_import(path: String) -> Result<Store, String> {
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    let cfg = wg::Config::parse(&text)?;
+    let id = store::new_id();
+    secrets::set(&wg_secret(&id), &cfg.to_text()).map_err(|e| format!("Keyring: {e}"))?;
+    let name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or("VPN".into());
+    let mut s = store::load()?;
+    s.vpns.push(store::Vpn { id, name, endpoint: cfg.endpoint.clone(), address: cfg.address_text() });
+    store::save(&s)?;
+    Ok(s)
+}
+
+/// Removes a VPN, its keys, and the pick of it on groups and hosts.
+#[tauri::command]
+fn wg_delete(vpns: State<'_, Vpns>, id: String) -> Result<Store, String> {
+    if let Some(v) = vpns.inner() { v.stop(&id); }
+    secrets::delete(&wg_secret(&id))?;
+    let mut s = store::load()?;
+    s.vpns.retain(|v| v.id != id);
+    s.drop_dangling();
+    store::save(&s)?;
+    Ok(s)
 }
 
 #[tauri::command]
 fn open_ssh(
     app: AppHandle,
     sessions: State<'_, Sessions>,
+    vpns: State<'_, Vpns>,
     host: store::Host,
     groups: Vec<store::Group>,
     logins: Vec<store::Login>,
@@ -141,7 +187,17 @@ fn open_ssh(
 ) -> Result<String, String> {
     let (h, pw) = store::resolve_full(&host, &groups, &logins);
     let secret = pw.and_then(|id| secrets::get(&id));
-    sessions.spawn(app, "ssh", &store::ssh_args(&h), cols, rows, secret)
+    let mut args = Vec::new();
+    let mut env = Vec::new();
+    if let Some(id) = &h.vpn {
+        let vpns = vpns.inner().as_ref().ok_or("The VPN could not start on this computer")?;
+        // ssh takes one or the other; the first hop would have to go through the tunnel
+        if !h.jump.is_empty() { return Err("A VPN together with a jump host is not supported yet".into()); }
+        args = wg::proxy_args(id)?;
+        env.push((wg::ENV, vpns.env()));
+    }
+    args.extend(store::ssh_args(&h));
+    sessions.spawn(app, "ssh", &args, cols, rows, secret, &env)
 }
 
 /// Store a login's password in the OS keyring. It is never read back by the UI.
@@ -158,7 +214,7 @@ fn delete_login_password(id: String) -> Result<(), String> {
 #[tauri::command]
 fn open_local(app: AppHandle, sessions: State<'_, Sessions>, cols: u16, rows: u16) -> Result<String, String> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-    sessions.spawn(app, &shell, &["-l".to_string()], cols, rows, None)
+    sessions.spawn(app, &shell, &["-l".to_string()], cols, rows, None, &[])
 }
 
 #[tauri::command]
@@ -192,6 +248,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Sessions::default())
+        .manage::<Vpns>(wg::Vpns::new(|id| secrets::get(&wg_secret(id))).ok())
         .invoke_handler(tauri::generate_handler![
             load_store,
             save_store,
@@ -204,6 +261,8 @@ pub fn run() {
             export_backup,
             import_backup,
             ssh_command,
+            wg_import,
+            wg_delete,
             open_ssh,
             open_local,
             set_login_password,

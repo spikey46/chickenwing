@@ -37,6 +37,10 @@ tauri-plugin-process = "2"
 # saved login passwords live in the OS keyring (Linux: Secret Service = GNOME Keyring / KWallet, Windows: Credential Manager, macOS: Keychain), never in hosts.json
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native", "apple-native"] }
 ureq = { version = "3", features = ["json", "platform-verifier"] }
+# WireGuard inside the app (wg.rs): the protocol, and a TCP/IP stack that needs no network interface
+boringtun = { version = "0.6", default-features = false }
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-dns"] }
+base64 = "0.22"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -123,11 +123,13 @@ fn jump_ok(s: &str) -> bool { s.is_empty() || s.split(',').all(|h| word(h, "@:[]
 
 fn gid(id: i64) -> String { format!("srv-g{id}") }
 
-/// Replaces the shared part of the store with what the server sent, keeping the logins picked
-/// here. Returns (shared hosts, entries refused because their values are not safe).
+/// Replaces the shared part of the store with what the server sent, keeping the logins and
+/// VPNs picked here. Returns (shared hosts, entries refused because their values are not safe).
 pub fn apply(store: &mut Store, shared: Shared) -> (usize, usize) {
     let group_logins: HashMap<String, String> = store.groups.iter().filter(|g| g.remote).filter_map(|g| Some((g.id.clone(), g.login.clone()?))).collect();
     let host_logins: HashMap<String, String> = store.hosts.iter().filter(|h| h.remote).filter_map(|h| Some((h.id.clone(), h.login.clone()?))).collect();
+    let group_vpns: HashMap<String, String> = store.groups.iter().filter(|g| g.remote).filter_map(|g| Some((g.id.clone(), g.vpn.clone()?))).collect();
+    let host_vpns: HashMap<String, String> = store.hosts.iter().filter(|h| h.remote).filter_map(|h| Some((h.id.clone(), h.vpn.clone()?))).collect();
     store.groups.retain(|g| !g.remote);
     store.hosts.retain(|h| !h.remote);
     let mut refused = 0;
@@ -138,6 +140,7 @@ pub fn apply(store: &mut Store, shared: Shared) -> (usize, usize) {
         let id = gid(g.id);
         store.groups.push(Group {
             login: group_logins.get(&id).cloned(),
+            vpn: group_vpns.get(&id).cloned(),
             id,
             parent: g.parent.map(gid),
             name: g.name,
@@ -159,6 +162,7 @@ pub fn apply(store: &mut Store, shared: Shared) -> (usize, usize) {
         let id = format!("srv-h{}", h.id);
         store.hosts.push(Host {
             login: host_logins.get(&id).cloned(),
+            vpn: host_vpns.get(&id).cloned(),
             id,
             label: h.label,
             address: h.address,
