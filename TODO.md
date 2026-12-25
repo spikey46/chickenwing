@@ -9,7 +9,7 @@
 - [ ] Export to `~/.ssh/config`
 - [ ] Packages: Flatpak, AppImage
 - [ ] Edit and delete shared hosts from the app (with the permission to)
-- [ ] Release 0.4.6 ("Connect to server" visible again)
+- [x] Release 0.4.6 ("Connect to server" visible again)
 - [x] Split panes
 - [x] Light theme
 - [x] Packages: deb, rpm, Windows setup, macOS dmg

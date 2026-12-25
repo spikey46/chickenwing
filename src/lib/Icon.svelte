@@ -17,6 +17,7 @@
     arrow: "M5 12h14 M14 7l5 5-5 5",
     down: "M7 10l5 5 5-5",
     sun: "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1.5 1.5 M17.5 17.5L19 19 M5 19l1.5-1.5 M17.5 6.5L19 5",
+    info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 11v5 M12 8h.01",
     moon: "M20 14A8 8 0 0 1 10 4a8.6 8.6 0 1 0 10 10z",
   };
   let { name, size = 16 }: { name: keyof typeof paths; size?: number } = $props();

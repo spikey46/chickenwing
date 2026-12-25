@@ -16,6 +16,7 @@
   import LoginsEditor from "$lib/LoginsEditor.svelte";
   import ImportPreview from "$lib/ImportPreview.svelte";
   import ServerDialog from "$lib/ServerDialog.svelte";
+  import About from "$lib/About.svelte";
   import Icon from "$lib/Icon.svelte";
   import WindowControls from "$lib/WindowControls.svelte";
   import { theme, applyTheme, toggleTheme } from "$lib/theme.svelte";
@@ -99,6 +100,7 @@
   let toast = $state("");
   let saves = 0;
   let showServer = $state(false);
+  let showAbout = $state(false);
   const SHARED = "Shared entries are managed on the server";
   let syncing = $state(false);
   async function syncServer(quiet = false) {
@@ -671,7 +673,7 @@
     if (hctx && e.key === "Escape") { hctx = null; return; }
     if (peek && e.key === "Escape" && !ctx && !gctx) { e.preventDefault(); closePeek(); return; }
     const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select, .xterm");
-    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing && !showServer) {
+    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing && !showServer && !showAbout) {
       if (e.key === "Escape") { sel.clear(); ctx = null; gctx = null; return; }
       if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") { e.preventDefault(); for (const h of flat) sel.add(h.id); return; }
       if (e.key === "Delete" && sel.size) { e.preventDefault(); deletePicked(); return; }
@@ -740,7 +742,7 @@
       <img src="/wing.png" width="30" height="30" alt="" draggable="false" /><span class="brand-name">ChickenWing</span>
       <button class="side-btn" title="{pinned || peek ? 'Close' : 'Open'} the left bar (Ctrl+Shift+L)" aria-expanded={pinned || peek} onclick={toggleSide}><Icon name="sidebar" /></button>
     </div>
-    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving || importing || showServer)}>
+    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving || importing || showServer || showAbout)}>
       <button class={["tab", { active: activeTab === "hosts" }]} onclick={() => (activeTab = "hosts")}>
         <Icon name="hosts" size={14} />Hosts
       </button>
@@ -852,7 +854,7 @@
         <button class="g" onclick={() => { peek = false; showServer = true; }} title={store.server ? `${store.server.email} · ${store.server.url}` : "Share hosts with a team"}>
           <Icon name="hosts" />{store.server ? "Server" : "Connect to server"}
         </button>
-        <div class="credits">System OpenSSH <a href="https://www.gnu.org/licenses/gpl-3.0.html" target="_blank" rel="noreferrer">GPL-3.0</a></div>
+        <button class="g" onclick={() => { peek = false; showAbout = true; }}><Icon name="info" />About and what's new</button>
       </div>
     </aside>
     <div class="stage">
@@ -1143,6 +1145,9 @@
                  onimport={applyImport} onclose={() => (importing = null)} />
 {/if}
 
+{#if showAbout}
+  <About onclose={() => (showAbout = false)} />
+{/if}
 {#if showServer}
   <ServerDialog link={store.server ?? null} onstore={(s) => (store = s)} onsync={() => syncServer()} {say} onclose={() => (showServer = false)} />
 {/if}
@@ -1304,9 +1309,6 @@
   .side-foot { margin-top: auto; padding-top: 16px; }
   .side-foot .g { width: 100%; }
   .side-foot .update { color: var(--accent); font-weight: 600; }
-  .credits { display: flex; justify-content: space-between; gap: 6px; border-top: 1px solid var(--line);
-    margin-top: 8px; padding: 12px 8px 2px; font-size: 10px; color: var(--faint); }
-  .side-foot a { color: var(--faint); }
 
   .content { flex: 1; min-width: 0; overflow-y: auto; padding: 0 clamp(18px, 2.5vw, 40px) 28px; }
   .toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 14px 8px; align-items: center;
