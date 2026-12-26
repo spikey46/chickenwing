@@ -9,6 +9,21 @@ Most graphical SSH clients ship their own SSH implementation, so `~/.ssh/config`
 `ProxyJump`, agents and FIDO keys work only partly. ChickenWing does not talk SSH itself: each tab runs `ssh` in a
 pseudo-terminal, so whatever works in your terminal works here.
 
+![ChickenWing host dashboard with example servers](assets/screenshots/dashboard.png)
+
+*Host dashboard in dark mode, shown with fictional demo hosts.*
+
+<details>
+<summary>WireGuard VPN management</summary>
+
+![ChickenWing WireGuard VPN list with demonstration tunnels](assets/screenshots/vpn.png)
+
+![ChickenWing WireGuard tunnel settings](assets/screenshots/vpn-details.png)
+
+*VPN states, endpoints and traffic are simulated for this demonstration.*
+
+</details>
+
 ## Features (0.3)
 
 - Host dashboard: groups in the sidebar, cards per host, colour per group
