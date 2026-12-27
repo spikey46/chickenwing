@@ -2,6 +2,10 @@
 
 What changed in each release of ChickenWing. The app shows this list under About.
 
+## 0.4.8 - 2026-12-27
+
+- Fix: a VPN session whose server stopped answering stayed open and kept the VPN on. It now ends by itself after 3 minutes without an answer, and the unused VPN closes a minute later. Quiet sessions stay open, and time asleep does not count
+
 ## 0.4.7 - 2026-12-25
 
 - WireGuard inside ChickenWing: import a .conf under VPNs and pick the VPN on a host or a group. Only those sessions go through it; the rest of the computer does not use it and nothing is installed in the system

@@ -30,6 +30,9 @@ pub const ENV: &str = "CHICKENWING_WG";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// A tunnel that no session uses any more is closed after this long.
 const IDLE: Duration = Duration::from_secs(60);
+/// A session whose far end is silent this long is over (a live one answers the keep-alives).
+/// Long enough to sit out a short network outage.
+const HUNG: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 180 });
 const TCP_BUFFER: usize = 256 * 1024;
 
 // ---------------------------------------------------------------------------------------------
@@ -188,6 +191,9 @@ struct Stack {
     queue: Queue,
     sockets: SocketSet<'static>,
     last_timers: Instant,
+    /// The time the TCP/IP stack sees, see `now`.
+    clock: SmolInstant,
+    ticked: Instant,
     buf: Vec<u8>,
     out: Vec<u8>,
 }
@@ -202,7 +208,8 @@ impl Stack {
         let mut queue = Queue { rx: VecDeque::new(), tx: VecDeque::new(), mtu };
         let mut config = IfaceConfig::new(HardwareAddress::Ip);
         config.random_seed = random() as u64;
-        let mut iface = Interface::new(config, &mut queue, SmolInstant::now());
+        let clock = SmolInstant::now();
+        let mut iface = Interface::new(config, &mut queue, clock);
         iface.update_ip_addrs(|list| {
             for (a, len) in addresses { let _ = list.push(IpCidr::new(IpAddress::from(*a), *len)); }
         });
@@ -213,6 +220,8 @@ impl Stack {
             udp, fixed_peer: peer.is_some(), peer, tunn, iface, queue,
             sockets: SocketSet::new(Vec::new()),
             last_timers: Instant::now(),
+            clock,
+            ticked: Instant::now(),
             buf: vec![0u8; 65536],
             out: vec![0u8; 65536],
         })
@@ -258,10 +267,20 @@ impl Stack {
         busy
     }
 
+    /// A clock that stands still while the computer sleeps: otherwise every session would
+    /// look hung on waking up, before its far end had a chance to answer.
+    fn now(&mut self) -> SmolInstant {
+        let passed = self.ticked.elapsed().min(Duration::from_secs(1));
+        self.ticked = Instant::now();
+        self.clock += passed.into();
+        self.clock
+    }
+
     /// Runs the TCP/IP stack and sends what it produced.
     fn flush(&mut self) {
         loop {
-            self.iface.poll(SmolInstant::now(), &mut self.queue, &mut self.sockets);
+            let now = self.now();
+            self.iface.poll(now, &mut self.queue, &mut self.sockets);
             while let Some(packet) = self.queue.tx.pop_front() {
                 if let TunnResult::WriteToNetwork(b) = self.tunn.encapsulate(&packet, &mut self.out) {
                     Self::send(&self.udp, self.peer, b);
@@ -302,6 +321,7 @@ struct Conn {
     stream: TcpStream,
     port: u16,
     state: State,
+    /// Start of the current state; once open, when bytes last moved.
     since: Instant,
     to_local: Vec<u8>,
     to_remote: Vec<u8>,
@@ -397,6 +417,8 @@ impl Tunnel {
     fn connect(&mut self, c: &mut Conn, ip: IpAddress) {
         let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]));
         s.set_nagle_enabled(false); // keystrokes should not wait
+        s.set_timeout(Some(HUNG.into()));
+        s.set_keep_alive(Some((HUNG / 6).into()));
         self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
         if s.connect(self.stack.iface.context(), (ip, c.port), self.next_port).is_err() {
             c.state = State::Dead;
@@ -433,6 +455,7 @@ impl Tunnel {
                     let s = self.stack.sockets.get_mut::<tcp::Socket>(h);
                     if s.may_send() {
                         c.state = State::Open(h);
+                        c.since = Instant::now();
                         c.to_local.extend_from_slice(b"OK\n");
                         moved = true;
                     } else if !s.is_active() || c.since.elapsed() > CONNECT_TIMEOUT {
@@ -444,10 +467,12 @@ impl Tunnel {
                 }
                 State::Open(h) => {
                     let s = self.stack.sockets.get_mut::<tcp::Socket>(h);
-                    if copy(c, s) { moved = true; }
+                    if copy(c, s) { moved = true; c.since = Instant::now(); }
                     // done when both directions ended, or the far end is gone for good
                     let drained = c.to_local.is_empty() && !s.can_recv();
-                    if (c.local_eof && c.to_remote.is_empty() && drained && !s.may_recv()) || (!s.is_active() && drained) {
+                    // or our side has left and a far end that is still up does not close
+                    let abandoned = c.local_eof && c.since.elapsed() > HUNG;
+                    if (c.local_eof && c.to_remote.is_empty() && drained && !s.may_recv()) || (!s.is_active() && drained) || abandoned {
                         s.abort();
                         self.stack.flush();
                         self.stack.sockets.remove(h);
@@ -713,9 +738,12 @@ mod tests {
         (secret.to_bytes(), PublicKey::from(&secret).to_bytes())
     }
 
+    const NEVER_CLOSES: usize = 1;
+    const VANISHED: usize = 2;
+
     /// The far end of the tunnel: the same stack, with a TCP service on 10.9.0.1:22 that
-    /// greets and then echoes in upper case.
-    fn far_end(private: [u8; 32], peer_key: [u8; 32]) -> SocketAddr {
+    /// greets and then echoes in upper case. `mood` can make it misbehave.
+    fn far_end(private: [u8; 32], peer_key: [u8; 32], mood: Arc<AtomicUsize>) -> SocketAddr {
         let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = udp.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -725,6 +753,7 @@ mod tests {
             let h = stack.sockets.add(s);
             let mut greeted = false;
             loop {
+                if mood.load(Relaxed) == VANISHED { return; }
                 let busy = stack.turn();
                 let s = stack.sockets.get_mut::<tcp::Socket>(h);
                 if s.may_send() && !greeted { s.send_slice(b"SSH-2.0-test\r\n").unwrap(); greeted = true; }
@@ -733,7 +762,7 @@ mod tests {
                     let n = s.recv_slice(&mut buf).unwrap();
                     s.send_slice(&buf[..n].to_ascii_uppercase()).unwrap();
                 }
-                if greeted && !s.may_recv() { s.close(); }
+                if greeted && !s.may_recv() && mood.load(Relaxed) != NEVER_CLOSES { s.close(); }
                 if !s.is_open() { s.listen(22).unwrap(); greeted = false; } // ready for the next one
                 stack.flush();
                 if !busy { std::thread::sleep(Duration::from_millis(1)); }
@@ -757,7 +786,7 @@ mod tests {
     fn a_helper_reaches_a_host_through_the_tunnel() {
         let (server_private, server_public) = keypair(7);
         let (client_private, client_public) = keypair(9);
-        let endpoint = far_end(server_private, client_public);
+        let endpoint = far_end(server_private, client_public, Arc::default());
         let conf = Config {
             private_key: client_private, addresses: vec![("10.9.0.2".parse().unwrap(), 32)], dns: vec![], mtu: 1420,
             peer_key: server_public, preshared_key: None, endpoint: endpoint.to_string(), allowed_ips: vec![], keepalive: None,
@@ -800,6 +829,48 @@ mod tests {
         assert_eq!(vpns.status(), vec![]);
         // and it comes back when a session needs it
         assert_eq!(read_some(&mut ask(format!("{token} office 10.9.0.1 22\n")), 17), "OK\nSSH-2.0-test\r\n");
+    }
+
+    #[test]
+    fn a_hung_session_ends_and_a_quiet_one_stays() {
+        let (server_private, server_public) = keypair(11);
+        let (client_private, client_public) = keypair(13);
+        for how in [NEVER_CLOSES, VANISHED] {
+            let mood = Arc::new(AtomicUsize::new(0));
+            let endpoint = far_end(server_private, client_public, mood.clone());
+            let conf = Config {
+                private_key: client_private, addresses: vec![("10.9.0.2".parse().unwrap(), 32)], dns: vec![], mtu: 1420,
+                peer_key: server_public, preshared_key: None, endpoint: endpoint.to_string(), allowed_ips: vec![], keepalive: None,
+            }.to_text();
+            let vpns = Vpns::new(move |_| Some(conf.clone())).unwrap();
+            let (port, token) = vpns.env().split_once(':').unwrap();
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port.parse::<u16>().unwrap())).unwrap();
+            s.set_read_timeout(Some(HUNG * 5)).unwrap();
+            s.write_all(format!("{token} office 10.9.0.1 22\n").as_bytes()).unwrap();
+            assert_eq!(read_some(&mut s, 17), "OK\nSSH-2.0-test\r\n");
+            // nobody types for longer than the limit: still there
+            std::thread::sleep(HUNG + Duration::from_secs(2));
+            s.write_all(b"egg").unwrap();
+            assert_eq!(read_some(&mut s, 3), "EGG");
+
+            mood.store(how, Relaxed);
+            if how == NEVER_CLOSES { s.shutdown(std::net::Shutdown::Write).unwrap(); }
+            let t0 = Instant::now();
+            while vpns.status()[0].sessions > 0 && t0.elapsed() < HUNG * 4 { std::thread::sleep(Duration::from_millis(20)); }
+            assert_eq!(vpns.status()[0].sessions, 0, "mood {how}");
+            assert_eq!(read_some(&mut s, 1), ""); // ssh is told
+            vpns.close_idle(Duration::ZERO);
+            assert_eq!(vpns.status(), vec![]);
+        }
+    }
+
+    #[test]
+    fn the_stack_does_not_notice_sleep() {
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut stack = Stack::new(udp, None, [1; 32], [2; 32], None, None, &[], 1420).unwrap();
+        let before = stack.clock;
+        stack.ticked = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
+        assert_eq!(stack.now() - before, smoltcp::time::Duration::from_secs(1));
     }
 
     /// The whole way with the real programs: `ssh` runs the built app as its ProxyCommand and
