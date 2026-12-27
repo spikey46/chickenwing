@@ -60,6 +60,16 @@ See [TODO.md](TODO.md).
 Download from [Releases](https://github.com/spikey46/chickenwing/releases/latest): `.deb` / `.rpm` for Linux,
 `-setup.exe` for Windows, `.dmg` for macOS (Apple Silicon and Intel).
 
+With [Nix](https://nixos.org) on Linux (flakes enabled; built from source, so the first time takes a while):
+
+```sh
+nix run github:spikey46/chickenwing                # try it
+nix profile install github:spikey46/chickenwing    # install it
+nix profile upgrade chickenwing                    # newer version
+```
+
+Saved passwords need a running keyring (GNOME Keyring or KWallet), which a minimal NixOS does not have.
+
 The macOS build is not signed with an Apple Developer certificate, so macOS refuses it at first
 ("damaged" or "unidentified developer"). After dragging it to Applications, run once:
 
@@ -77,6 +87,8 @@ npm install
 npm run tauri dev      # run in development
 npm run tauri build    # release build + packages
 ```
+
+With Nix, `nix develop` opens a shell with all of the requirements, and `nix build` builds the package.
 
 ## Made with AI
 

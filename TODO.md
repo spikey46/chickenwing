@@ -13,6 +13,6 @@
 - [x] Release 0.4.6 ("Connect to server" visible again)
 - [x] Split panes
 - [x] Light theme
-- [x] Packages: deb, rpm, Windows setup, macOS dmg
+- [x] Packages: deb, rpm, Windows setup, macOS dmg, Nix flake
 
 The server has its own list: [chickenwing-server](https://github.com/spikey46/chickenwing-server/blob/main/TODO.md).
