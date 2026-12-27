@@ -2,6 +2,10 @@
 
 What changed in each release of ChickenWing. The app shows this list under About.
 
+## 0.4.9 - 2026-12-27
+
+- Nix package for Linux: `nix run github:spikey46/chickenwing`. Nothing else changed, on any system
+
 ## 0.4.8 - 2026-12-27
 
 - Fix: a VPN session whose server stopped answering stayed open and kept the VPN on. It now ends by itself after 3 minutes without an answer, and the unused VPN closes a minute later. Quiet sessions stay open, and time asleep does not count

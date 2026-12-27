@@ -57,18 +57,51 @@ See [TODO.md](TODO.md).
 
 ## Install
 
-Download from [Releases](https://github.com/spikey46/chickenwing/releases/latest): `.deb` / `.rpm` for Linux,
-`-setup.exe` for Windows, `.dmg` for macOS (Apple Silicon and Intel).
+| System | How |
+|---|---|
+| Debian, Ubuntu | `.deb` from [Releases](https://github.com/spikey46/chickenwing/releases/latest) |
+| Fedora, openSUSE | `.rpm` from [Releases](https://github.com/spikey46/chickenwing/releases/latest) |
+| NixOS, or Nix on Linux | `nix run github:spikey46/chickenwing`, see [Nix](#nix) |
+| Windows | `-setup.exe` from [Releases](https://github.com/spikey46/chickenwing/releases/latest) |
+| macOS (Apple Silicon and Intel) | `.dmg` from [Releases](https://github.com/spikey46/chickenwing/releases/latest), see [macOS](#macos) |
 
-With [Nix](https://nixos.org) on Linux (flakes enabled; built from source, so the first time takes a while):
+### Nix
+
+There is no Nix file among the release downloads: Nix takes ChickenWing straight from this repository and builds it,
+so the first time takes a while. [Flakes](https://wiki.nixos.org/wiki/Flakes) have to be enabled.
 
 ```sh
-nix run github:spikey46/chickenwing                # try it
+nix run github:spikey46/chickenwing                # try it without installing
 nix profile install github:spikey46/chickenwing    # install it
-nix profile upgrade chickenwing                    # newer version
+nix profile upgrade chickenwing                    # update it later
 ```
 
-Saved passwords need a running keyring (GNOME Keyring or KWallet), which a minimal NixOS does not have.
+This follows the `main` branch. For one particular release (0.4.9 or newer), add its tag:
+
+```sh
+nix run github:spikey46/chickenwing/v0.4.9
+```
+
+On NixOS, in the `flake.nix` of your system:
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.chickenwing.url = "github:spikey46/chickenwing";
+
+  outputs = { nixpkgs, chickenwing, ... }: {
+    nixosConfigurations.my-computer = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        { environment.systemPackages = [ chickenwing.packages.x86_64-linux.default ]; }
+        { services.gnome.gnome-keyring.enable = true; } # for saved passwords; not needed with KWallet
+      ];
+    };
+  };
+}
+```
+
+### macOS
 
 The macOS build is not signed with an Apple Developer certificate, so macOS refuses it at first
 ("damaged" or "unidentified developer"). After dragging it to Applications, run once:
