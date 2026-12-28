@@ -430,6 +430,21 @@ pub fn start(cfg: &Config) -> Result<(Sender<Request>, Arc<Live>), String> {
 fn refuse(mut stream: &TcpStream, why: &str) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.write_all(format!("ERR {why}\n").as_bytes());
+    let_go(stream);
+}
+
+/// Ends a helper's connection so that it still reads what was sent last. Just closing it can
+/// turn into a reset, seen on Windows, which throws away what the helper has not read yet.
+fn let_go(stream: &TcpStream) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let Ok(mut s) = stream.try_clone() else { return };
+    // the helper closes as soon as it has seen the end; one that does not is not waited for
+    let _ = std::thread::Builder::new().name("wireguard-close".into()).spawn(move || {
+        let (t0, mut buf) = (Instant::now(), [0u8; 4096]);
+        let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+        while t0.elapsed() < Duration::from_secs(2) && matches!(s.read(&mut buf), Ok(n) if n > 0) {}
+    });
 }
 
 impl Tunnel {
@@ -555,6 +570,7 @@ impl Tunnel {
                         s.abort();
                         self.stack.flush();
                         self.stack.sockets.remove(h);
+                        let_go(&c.stream);
                         c.state = State::Dead;
                     }
                 }
