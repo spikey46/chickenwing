@@ -920,6 +920,7 @@ mod tests {
         addr
     }
 
+    #[track_caller]
     fn read_some(s: &mut TcpStream, want: usize) -> String {
         let mut got = Vec::new();
         let mut buf = [0u8; 65536];
