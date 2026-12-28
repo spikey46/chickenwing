@@ -7,5 +7,12 @@ fn main() {
     if args.get(1).is_some_and(|a| a == "wg-pipe") {
         std::process::exit(chickenwing_lib::wg_pipe(&args[2..]));
     }
+    if args.get(1).is_some_and(|a| a == "wg-jump") {
+        std::process::exit(chickenwing_lib::wg_jump(&args[2..]));
+    }
+    // run by a background ssh or git that has a question
+    if std::env::var_os(chickenwing_lib::ASKPASS_ENV).is_some() {
+        std::process::exit(chickenwing_lib::askpass_helper(&args[1..]));
+    }
     chickenwing_lib::run()
 }

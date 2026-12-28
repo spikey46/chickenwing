@@ -39,7 +39,7 @@ impl Sessions {
         cols: u16,
         rows: u16,
         secret: Option<String>,
-        env: &[(&str, &str)],
+        env: &[(String, String)],
     ) -> Result<String, String> {
         let pty = native_pty_system();
         let pair = pty
@@ -49,6 +49,9 @@ impl Sessions {
         cmd.args(args);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        for (k, v) in crate::child::clean_env() {
+            match v { Some(v) => cmd.env(k, v), None => cmd.env_remove(k) };
+        }
         for (k, v) in env { cmd.env(k, v); }
         if let Some(home) = dirs::home_dir() {
             cmd.cwd(home);
@@ -125,7 +128,7 @@ impl Sessions {
 }
 
 /// "root@host's password: " / "Password: " / "Password for x@y: " at the end of the output.
-fn is_password_prompt(tail: &str) -> bool {
+pub fn is_password_prompt(tail: &str) -> bool {
     let t = tail.trim_end();
     t.ends_with(':') && t.rsplit('\n').next().is_some_and(|line| line.contains("password") && !line.contains("passphrase"))
 }

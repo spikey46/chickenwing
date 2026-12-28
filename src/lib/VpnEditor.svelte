@@ -87,7 +87,7 @@
                   onclick={() => edit && ondisconnect(edit.id)}>{editLive.sessions ? `Disconnect (ends ${sessions(editLive.sessions)})` : "Disconnect"}</button>
         {/if}
       </div>
-      <p class="note">To change the keys or the endpoint, delete this VPN and import the new config.
+      <p class="note">With several peers, AllowedIPs decide which one a host is behind. To change the keys or the endpoint, delete this VPN and import the new config.
         Do not run the same config in the WireGuard app at the same time: the two would take the connection from each other.</p>
       {#if error}<p class="err">{error}</p>{/if}
       <div class="actions">

@@ -45,12 +45,36 @@ pub struct Config {
     pub addresses: Vec<(IpAddr, u8)>,
     pub dns: Vec<IpAddr>,
     pub mtu: usize,
-    pub peer_key: [u8; 32],
+    /// At least one. A peer without an Endpoint is left out: it could only call us.
+    pub peers: Vec<Peer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Peer {
+    pub key: [u8; 32],
     pub preshared_key: Option<[u8; 32]>,
     /// host:port of the peer, as written.
     pub endpoint: String,
-    pub allowed_ips: Vec<String>,
+    /// What is behind this peer. Only matters when there is more than one.
+    pub allowed_ips: Vec<(IpAddr, u8)>,
     pub keepalive: Option<u16>,
+}
+
+/// "10.0.0.0/24"; without a prefix it is a single address.
+fn cidr(a: &str, what: &str) -> Result<(IpAddr, u8), String> {
+    let (ip, len) = a.split_once('/').unwrap_or((a, ""));
+    let ip: IpAddr = ip.trim().parse().map_err(|_| format!("{what} {a} is not an IP address"))?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    let len = if len.is_empty() { max } else { len.trim().parse().ok().filter(|l| *l <= max).ok_or(format!("{what} {a}: bad prefix"))? };
+    Ok((ip, len))
+}
+
+fn in_net(ip: IpAddr, (net, len): (IpAddr, u8)) -> bool {
+    match (ip, net) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => (u32::from(a) ^ u32::from(b)).checked_shr(32 - len as u32).unwrap_or(0) == 0,
+        (IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a) ^ u128::from(b)).checked_shr(128 - len as u32).unwrap_or(0) == 0,
+        _ => false,
+    }
 }
 
 fn key(v: &str, what: &str) -> Result<[u8; 32], String> {
@@ -67,16 +91,16 @@ fn b64(k: &[u8; 32]) -> String {
 
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
-        let (mut private_key, mut peer_key, mut preshared_key) = (None, None, None);
-        let (mut addresses, mut dns, mut allowed_ips) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut mtu, mut endpoint, mut keepalive) = (1420usize, String::new(), None);
-        let (mut section, mut peers) = (String::new(), 0);
+        let (mut private_key, mut addresses, mut dns, mut mtu) = (None, Vec::new(), Vec::new(), 1420usize);
+        // a key is all a [Peer] must have; None until its line comes
+        let mut peers: Vec<(Option<[u8; 32]>, Peer)> = Vec::new();
+        let mut section = String::new();
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
             if line.is_empty() { continue; }
             if line.starts_with('[') {
                 section = line.trim_matches(['[', ']']).trim().to_lowercase();
-                if section == "peer" { peers += 1; }
+                if section == "peer" { peers.push(Default::default()); }
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -85,33 +109,34 @@ impl Config {
             match (section.as_str(), k.as_str()) {
                 ("interface", "privatekey") => private_key = Some(key(v, "PrivateKey")?),
                 ("interface", "address") => {
-                    for a in list() {
-                        let (ip, len) = a.split_once('/').unwrap_or((a, ""));
-                        let ip: IpAddr = ip.parse().map_err(|_| format!("Address {a} is not an IP address"))?;
-                        let max = if ip.is_ipv4() { 32 } else { 128 };
-                        let len = if len.is_empty() { max } else { len.parse().ok().filter(|l| *l <= max).ok_or(format!("Address {a}: bad prefix"))? };
-                        addresses.push((ip, len));
-                    }
+                    for a in list() { addresses.push(cidr(a, "Address")?); }
                 }
                 // search domains may be listed here too: only the addresses are servers
                 ("interface", "dns") => dns.extend(list().filter_map(|s| s.parse::<IpAddr>().ok())),
                 ("interface", "mtu") => mtu = v.parse().ok().filter(|m| (576..=65535).contains(m)).ok_or("MTU is out of range")?,
-                ("peer", "publickey") if peers == 1 => peer_key = Some(key(v, "PublicKey")?),
-                ("peer", "presharedkey") if peers == 1 => preshared_key = Some(key(v, "PresharedKey")?),
-                ("peer", "endpoint") if peers == 1 => endpoint = v.to_string(),
-                ("peer", "allowedips") if peers == 1 => allowed_ips.extend(list().map(String::from)),
-                ("peer", "persistentkeepalive") if peers == 1 => keepalive = v.parse::<u16>().ok().filter(|k| *k > 0),
+                ("peer", k) => {
+                    let Some((peer_key, p)) = peers.last_mut() else { continue };
+                    match k {
+                        "publickey" => *peer_key = Some(key(v, "PublicKey")?),
+                        "presharedkey" => p.preshared_key = Some(key(v, "PresharedKey")?),
+                        "endpoint" => p.endpoint = v.to_string(),
+                        "allowedips" => for a in list() { p.allowed_ips.push(cidr(a, "AllowedIPs")?); },
+                        "persistentkeepalive" => p.keepalive = v.parse::<u16>().ok().filter(|k| *k > 0),
+                        _ => {}
+                    }
+                }
                 _ => {}
             }
         }
-        if peers > 1 { return Err("This config has more than one [Peer]: only one is supported for now".into()); }
         if addresses.is_empty() { return Err("The config has no Address in [Interface]".into()); }
-        if endpoint.is_empty() { return Err("The config has no Endpoint in [Peer]".into()); }
-        Ok(Config {
-            private_key: private_key.ok_or("The config has no PrivateKey in [Interface]")?,
-            peer_key: peer_key.ok_or("The config has no PublicKey in [Peer]")?,
-            preshared_key, addresses, dns, mtu, endpoint, allowed_ips, keepalive,
-        })
+        let peers = peers.into_iter().filter(|(_, p)| !p.endpoint.is_empty())
+            .map(|(k, p)| Ok(Peer { key: k.ok_or("The config has no PublicKey in [Peer]")?, ..p }))
+            .collect::<Result<Vec<_>, String>>()?;
+        if peers.is_empty() { return Err("The config has no Endpoint in [Peer]".into()); }
+        if peers.len() > 1 && peers.iter().any(|p| p.allowed_ips.is_empty()) {
+            return Err("With more than one [Peer], each needs AllowedIPs: they decide which peer a host is behind".into());
+        }
+        Ok(Config { private_key: private_key.ok_or("The config has no PrivateKey in [Interface]")?, addresses, dns, mtu, peers })
     }
 
     /// The same config, written short: what is kept in the keyring (which holds little).
@@ -121,11 +146,18 @@ impl Config {
             join(self.addresses.iter().map(|(a, l)| format!("{a}/{l}")).collect()));
         if !self.dns.is_empty() { s += &format!("DNS={}\n", join(self.dns.iter().map(|d| d.to_string()).collect())); }
         if self.mtu != 1420 { s += &format!("MTU={}\n", self.mtu); }
-        s += &format!("[Peer]\nPublicKey={}\nEndpoint={}\n", b64(&self.peer_key), self.endpoint);
-        if let Some(k) = &self.preshared_key { s += &format!("PresharedKey={}\n", b64(k)); }
-        if !self.allowed_ips.is_empty() { s += &format!("AllowedIPs={}\n", self.allowed_ips.join(",")); }
-        if let Some(k) = self.keepalive { s += &format!("PersistentKeepalive={k}\n"); }
+        for p in &self.peers {
+            s += &format!("[Peer]\nPublicKey={}\nEndpoint={}\n", b64(&p.key), p.endpoint);
+            if let Some(k) = &p.preshared_key { s += &format!("PresharedKey={}\n", b64(k)); }
+            if !p.allowed_ips.is_empty() { s += &format!("AllowedIPs={}\n", join(p.allowed_ips.iter().map(|(a, l)| format!("{a}/{l}")).collect())); }
+            if let Some(k) = p.keepalive { s += &format!("PersistentKeepalive={k}\n"); }
+        }
         s
+    }
+
+    /// The peers' addresses, for display.
+    pub fn endpoint_text(&self) -> String {
+        self.peers.iter().map(|p| p.endpoint.as_str()).collect::<Vec<_>>().join(", ")
     }
 
     /// "10.0.0.2/32, fd00::2/128", for display.
@@ -181,12 +213,40 @@ impl Device for Queue {
 // ---------------------------------------------------------------------------------------------
 // WireGuard + TCP/IP: IP packets of `sockets` go out encrypted over `udp` and come back
 
-struct Stack {
+/// One peer: its own UDP socket and WireGuard session.
+struct Link {
     udp: UdpSocket,
     /// Where the encrypted packets go. The far end of a test learns it from the first packet.
     peer: Option<SocketAddr>,
     fixed_peer: bool,
     tunn: Tunn,
+    /// The endpoint as written, for messages.
+    name: String,
+}
+
+impl Link {
+    fn new(udp: UdpSocket, peer: Option<SocketAddr>, private: [u8; 32], p: &Peer) -> Result<Link, String> {
+        udp.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let tunn = Tunn::new(StaticSecret::from(private), PublicKey::from(p.key), p.preshared_key, p.keepalive, random() as u32, None).map_err(|e| format!("WireGuard: {e}"))?;
+        Ok(Link { udp, fixed_peer: peer.is_some(), peer, tunn, name: p.endpoint.clone() })
+    }
+
+    fn handshaken(&self) -> bool { self.tunn.stats().0.is_some() }
+}
+
+/// The peer an address is behind: the most precise AllowedIPs wins, as in WireGuard itself.
+/// With a single peer everything goes to it.
+fn route(routes: &[Vec<(IpAddr, u8)>], ip: IpAddr) -> Option<usize> {
+    if routes.len() == 1 { return Some(0); }
+    routes.iter().enumerate()
+        .flat_map(|(i, nets)| nets.iter().filter(|n| in_net(ip, **n)).map(move |n| (n.1, i)))
+        .max_by_key(|(len, _)| *len).map(|(_, i)| i)
+}
+
+struct Stack {
+    links: Vec<Link>,
+    /// AllowedIPs of each link.
+    routes: Vec<Vec<(IpAddr, u8)>>,
     iface: Interface,
     queue: Queue,
     sockets: SocketSet<'static>,
@@ -201,10 +261,7 @@ struct Stack {
 fn random() -> u128 { uuid::Uuid::new_v4().as_u128() }
 
 impl Stack {
-    fn new(udp: UdpSocket, peer: Option<SocketAddr>, private: [u8; 32], peer_key: [u8; 32], preshared: Option<[u8; 32]>,
-           keepalive: Option<u16>, addresses: &[(IpAddr, u8)], mtu: usize) -> Result<Stack, String> {
-        udp.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let tunn = Tunn::new(StaticSecret::from(private), PublicKey::from(peer_key), preshared, keepalive, random() as u32, None).map_err(|e| format!("WireGuard: {e}"))?;
+    fn new(links: Vec<Link>, routes: Vec<Vec<(IpAddr, u8)>>, addresses: &[(IpAddr, u8)], mtu: usize) -> Stack {
         let mut queue = Queue { rx: VecDeque::new(), tx: VecDeque::new(), mtu };
         let mut config = IfaceConfig::new(HardwareAddress::Ip);
         config.random_seed = random() as u64;
@@ -216,15 +273,15 @@ impl Stack {
         // everything that is not ours goes into the tunnel; the gateway address is never used
         let _ = iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(0, 0, 0, 1));
         let _ = iface.routes_mut().add_default_ipv6_route(Ipv6Address::new(0, 0, 0, 0, 0, 0, 0, 1));
-        Ok(Stack {
-            udp, fixed_peer: peer.is_some(), peer, tunn, iface, queue,
+        Stack {
+            links, routes, iface, queue,
             sockets: SocketSet::new(Vec::new()),
             last_timers: Instant::now(),
             clock,
             ticked: Instant::now(),
             buf: vec![0u8; 65536],
             out: vec![0u8; 65536],
-        })
+        }
     }
 
     fn send(udp: &UdpSocket, peer: Option<SocketAddr>, data: &[u8]) {
@@ -235,32 +292,38 @@ impl Stack {
     /// Returns true when something came in.
     fn turn(&mut self) -> bool {
         let mut busy = false;
-        for _ in 0..256 {
-            let (n, from) = match self.udp.recv_from(&mut self.buf) {
-                Ok(x) => x,
-                Err(_) => break, // nothing waiting (or an ICMP error surfacing on Windows)
-            };
-            if self.fixed_peer && Some(from) != self.peer { continue; }
-            if !self.fixed_peer { self.peer = Some(from); }
-            busy = true;
-            let mut datagram = &self.buf[..n];
-            loop {
-                match self.tunn.decapsulate(None, datagram, &mut self.out) {
-                    TunnResult::WriteToNetwork(b) => {
-                        Self::send(&self.udp, self.peer, b);
-                        datagram = &[]; // a finished handshake releases the packets that waited for it
-                        continue;
-                    }
-                    TunnResult::WriteToTunnelV4(p, _) | TunnResult::WriteToTunnelV6(p, _) => self.queue.rx.push_back(p.to_vec()),
-                    _ => {}
+        let timers = self.last_timers.elapsed() >= Duration::from_millis(100);
+        if timers { self.last_timers = Instant::now(); }
+        for (i, l) in self.links.iter_mut().enumerate() {
+            for _ in 0..256 {
+                let (n, from) = match l.udp.recv_from(&mut self.buf) {
+                    Ok(x) => x,
+                    Err(_) => break, // nothing waiting (or an ICMP error surfacing on Windows)
+                };
+                if l.fixed_peer && Some(from) != l.peer { continue; }
+                if !l.fixed_peer { l.peer = Some(from); }
+                busy = true;
+                let mut datagram = &self.buf[..n];
+                loop {
+                    let (packet, src) = match l.tunn.decapsulate(None, datagram, &mut self.out) {
+                        TunnResult::WriteToNetwork(b) => {
+                            Self::send(&l.udp, l.peer, b);
+                            datagram = &[]; // a finished handshake releases the packets that waited for it
+                            continue;
+                        }
+                        TunnResult::WriteToTunnelV4(p, src) => (p, IpAddr::V4(src)),
+                        TunnResult::WriteToTunnelV6(p, src) => (p, IpAddr::V6(src)),
+                        _ => break,
+                    };
+                    // a peer may only speak for the addresses that are behind it
+                    if route(&self.routes, src) == Some(i) { self.queue.rx.push_back(packet.to_vec()); }
+                    break;
                 }
-                break;
             }
-        }
-        if self.last_timers.elapsed() >= Duration::from_millis(100) {
-            self.last_timers = Instant::now();
-            if let TunnResult::WriteToNetwork(b) = self.tunn.update_timers(&mut self.out) {
-                Self::send(&self.udp, self.peer, b);
+            if timers {
+                if let TunnResult::WriteToNetwork(b) = l.tunn.update_timers(&mut self.out) {
+                    Self::send(&l.udp, l.peer, b);
+                }
             }
         }
         self.flush();
@@ -282,15 +345,15 @@ impl Stack {
             let now = self.now();
             self.iface.poll(now, &mut self.queue, &mut self.sockets);
             while let Some(packet) = self.queue.tx.pop_front() {
-                if let TunnResult::WriteToNetwork(b) = self.tunn.encapsulate(&packet, &mut self.out) {
-                    Self::send(&self.udp, self.peer, b);
+                let Some(i) = Tunn::dst_address(&packet).and_then(|ip| route(&self.routes, ip)) else { continue };
+                let l = &mut self.links[i];
+                if let TunnResult::WriteToNetwork(b) = l.tunn.encapsulate(&packet, &mut self.out) {
+                    Self::send(&l.udp, l.peer, b);
                 }
             }
             if self.queue.rx.is_empty() { break; }
         }
     }
-
-    fn handshaken(&self) -> bool { self.tunn.stats().0.is_some() }
 }
 
 /// What a running tunnel tells the app about itself.
@@ -320,6 +383,8 @@ enum State { Resolving(dns::QueryHandle), Connecting(SocketHandle), Open(SocketH
 struct Conn {
     stream: TcpStream,
     port: u16,
+    /// The peer it goes through (for a name, first the one of the DNS server).
+    link: usize,
     state: State,
     /// Start of the current state; once open, when bytes last moved.
     since: Instant,
@@ -331,10 +396,10 @@ struct Conn {
 
 struct Tunnel {
     stack: Stack,
-    dns: Option<SocketHandle>,
+    /// With the peer the DNS server is behind.
+    dns: Option<(SocketHandle, usize)>,
     conns: Vec<Conn>,
     next_port: u16,
-    endpoint: String,
     has_v4: bool,
     live: Arc<Live>,
 }
@@ -342,16 +407,20 @@ struct Tunnel {
 /// Starts the tunnel thread. It ends when the returned sender is dropped.
 /// Whoever sends a request counts it in `Live::open` first; the thread counts it out.
 pub fn start(cfg: &Config) -> Result<(Sender<Request>, Arc<Live>), String> {
-    let peer = cfg.endpoint.to_socket_addrs().ok().and_then(|mut a| a.next())
-        .ok_or(format!("WireGuard endpoint {} cannot be resolved", cfg.endpoint))?;
-    let bind: SocketAddr = if peer.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
-    let udp = UdpSocket::bind(bind).map_err(|e| format!("WireGuard: {e}"))?;
-    let mut stack = Stack::new(udp, Some(peer), cfg.private_key, cfg.peer_key, cfg.preshared_key, cfg.keepalive, &cfg.addresses, cfg.mtu)?;
+    let mut links = Vec::new();
+    for p in &cfg.peers {
+        let peer = p.endpoint.to_socket_addrs().ok().and_then(|mut a| a.next())
+            .ok_or(format!("WireGuard endpoint {} cannot be resolved", p.endpoint))?;
+        let bind: SocketAddr = if peer.is_ipv4() { (Ipv4Addr::UNSPECIFIED, 0).into() } else { (Ipv6Addr::UNSPECIFIED, 0).into() };
+        let udp = UdpSocket::bind(bind).map_err(|e| format!("WireGuard: {e}"))?;
+        links.push(Link::new(udp, Some(peer), cfg.private_key, p)?);
+    }
+    let mut stack = Stack::new(links, cfg.peers.iter().map(|p| p.allowed_ips.clone()).collect(), &cfg.addresses, cfg.mtu);
     let has_v4 = cfg.addresses.iter().any(|(a, _)| a.is_ipv4());
     // one server only: the stack is built with room for one
     let server = cfg.dns.iter().find(|d| d.is_ipv4() == has_v4).or(cfg.dns.first());
-    let dns = server.map(|d| stack.sockets.add(dns::Socket::new(&[IpAddress::from(*d)], Vec::new())));
-    let mut t = Tunnel { stack, dns, conns: Vec::new(), next_port: 49152 + (random() % 16000) as u16, endpoint: cfg.endpoint.clone(), has_v4, live: Arc::new(Live::default()) };
+    let dns = server.map(|d| (stack.sockets.add(dns::Socket::new(&[IpAddress::from(*d)], Vec::new())), route(&stack.routes, *d).unwrap_or(0)));
+    let mut t = Tunnel { stack, dns, conns: Vec::new(), next_port: 49152 + (random() % 16000) as u16, has_v4, live: Arc::new(Live::default()) };
     let live = t.live.clone();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new().name("wireguard".into()).spawn(move || t.run(rx)).map_err(|e| e.to_string())?;
@@ -376,8 +445,13 @@ impl Tunnel {
                 }
             }
             busy |= self.stack.turn();
-            let (handshake, tx, rx, ..) = self.stack.tunn.stats();
-            self.live.connected.store(handshake.is_some(), Relaxed);
+            let (mut tx, mut rx) = (0, 0);
+            for l in &self.stack.links {
+                let (_, sent, received, ..) = l.tunn.stats();
+                tx += sent;
+                rx += received;
+            }
+            self.live.connected.store(self.stack.links.iter().any(Link::handshaken), Relaxed);
             self.live.tx.store(tx as u64, Relaxed);
             self.live.rx.store(rx as u64, Relaxed);
             if self.pump() {
@@ -396,13 +470,14 @@ impl Tunnel {
 
     fn open(&mut self, r: Request) {
         let _ = r.stream.set_nonblocking(true);
-        let mut c = Conn { stream: r.stream, port: r.port, state: State::Dead, since: Instant::now(),
+        let mut c = Conn { stream: r.stream, port: r.port, link: 0, state: State::Dead, since: Instant::now(),
             to_local: Vec::new(), to_remote: Vec::new(), local_eof: false, remote_eof: false };
         match r.target {
-            Target::Ip(ip) => self.connect(&mut c, IpAddress::from(ip)),
+            Target::Ip(ip) => self.connect(&mut c, ip),
             Target::Name(name) => match self.dns {
                 None => refuse(&c.stream, "this VPN has no DNS server for host names"),
-                Some(h) => {
+                Some((h, link)) => {
+                    c.link = link;
                     let kind = if self.has_v4 { smoltcp::wire::DnsQueryType::A } else { smoltcp::wire::DnsQueryType::Aaaa };
                     match self.stack.sockets.get_mut::<dns::Socket>(h).start_query(self.stack.iface.context(), &name, kind) {
                         Ok(q) => c.state = State::Resolving(q),
@@ -414,14 +489,18 @@ impl Tunnel {
         self.conns.push(c); // a refused one too: pump() counts it out
     }
 
-    fn connect(&mut self, c: &mut Conn, ip: IpAddress) {
+    fn connect(&mut self, c: &mut Conn, ip: IpAddr) {
+        c.state = State::Dead;
+        let Some(link) = route(&self.stack.routes, ip) else {
+            return refuse(&c.stream, &format!("{ip} is not behind any peer of this VPN (AllowedIPs)"));
+        };
+        c.link = link;
         let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]));
         s.set_nagle_enabled(false); // keystrokes should not wait
         s.set_timeout(Some(HUNG.into()));
         s.set_keep_alive(Some((HUNG / 6).into()));
         self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
-        if s.connect(self.stack.iface.context(), (ip, c.port), self.next_port).is_err() {
-            c.state = State::Dead;
+        if s.connect(self.stack.iface.context(), (IpAddress::from(ip), c.port), self.next_port).is_err() {
             return refuse(&c.stream, &format!("{ip} cannot be reached through this VPN"));
         }
         c.state = State::Connecting(self.stack.sockets.add(s));
@@ -435,16 +514,16 @@ impl Tunnel {
         for c in &mut conns {
             match c.state {
                 State::Resolving(q) => {
-                    let Some(h) = self.dns else { continue };
+                    let Some((h, _)) = self.dns else { continue };
                     match self.stack.sockets.get_mut::<dns::Socket>(h).get_query_result(q) {
                         Ok(addrs) => match addrs.first() {
-                            Some(ip) => { self.connect(c, *ip); moved = true; }
+                            Some(ip) => { let ip = IpAddr::from(*ip); self.connect(c, ip); moved = true; }
                             None => { refuse(&c.stream, "the VPN's DNS has no address for this host"); c.state = State::Dead; }
                         },
                         Err(dns::GetQueryResultError::Pending) => {
                             if c.since.elapsed() > CONNECT_TIMEOUT {
                                 self.stack.sockets.get_mut::<dns::Socket>(h).cancel_query(q);
-                                refuse(&c.stream, &self.no_answer("the VPN's DNS server"));
+                                refuse(&c.stream, &self.no_answer("the VPN's DNS server", c.link));
                                 c.state = State::Dead;
                             }
                         }
@@ -459,7 +538,7 @@ impl Tunnel {
                         c.to_local.extend_from_slice(b"OK\n");
                         moved = true;
                     } else if !s.is_active() || c.since.elapsed() > CONNECT_TIMEOUT {
-                        let why = if s.is_active() { self.no_answer("the host") } else { "the host refused the connection".to_string() };
+                        let why = if s.is_active() { self.no_answer("the host", c.link) } else { "the host refused the connection".to_string() };
                         self.stack.sockets.remove(h);
                         refuse(&c.stream, &why);
                         c.state = State::Dead;
@@ -489,9 +568,10 @@ impl Tunnel {
         moved
     }
 
-    fn no_answer(&self, who: &str) -> String {
-        if self.stack.handshaken() { format!("no answer from {who} through the VPN") }
-        else { format!("no answer from the WireGuard endpoint {} (wrong key or address, or UDP is blocked)", self.endpoint) }
+    fn no_answer(&self, who: &str, link: usize) -> String {
+        let l = &self.stack.links[link];
+        if l.handshaken() { format!("no answer from {who} through the VPN") }
+        else { format!("no answer from the WireGuard endpoint {} (wrong key or address, or UDP is blocked)", l.name) }
     }
 }
 
@@ -697,14 +777,64 @@ fn pipe_inner(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// `-o ProxyCommand=...` that sends a session through the VPN.
-pub fn proxy_args(vpn: &str) -> Result<Vec<String>, String> {
-    // the id ends up in a command line that a shell reads
+/// The `-F` file of a session, for the ssh of its jump hosts (as `ssh -J` passes it on).
+pub const CONFIG_ENV: &str = "CHICKENWING_SSH_CONFIG";
+
+/// `-o ProxyCommand=...` that sends a session through the VPN; with jump hosts (`-J` syntax)
+/// the first of them is what the VPN connects to.
+pub fn proxy_args(vpn: &str, jump: &str) -> Result<Vec<String>, String> {
+    // both end up in a command line that a shell reads
     if vpn.is_empty() || !vpn.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return Err("This VPN has a bad id".into()); }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::child::helper_exe()?;
     let exe = exe.to_string_lossy().replace('%', "%%"); // ssh expands % in the command
     let quoted = if cfg!(windows) { format!("\"{exe}\"") } else { format!("'{}'", exe.replace('\'', "'\\''")) };
-    Ok(vec!["-o".into(), format!("ProxyCommand={quoted} wg-pipe {vpn} %h %p")])
+    if jump.is_empty() {
+        return Ok(vec!["-o".into(), format!("ProxyCommand={quoted} wg-pipe {vpn} %h %p")]);
+    }
+    let jump: String = jump.split(',').map(str::trim).collect::<Vec<_>>().join(",");
+    if !crate::server::jump_ok(&jump) { return Err("With a VPN, a jump host has to be [user@]host[:port], comma separated".into()); }
+    Ok(vec!["-o".into(), format!("ProxyCommand={quoted} wg-jump {vpn} {jump} %h %p")])
+}
+
+/// `[user@]host[:port]` -> ssh arguments with the bare host last.
+fn hop_args(hop: &str) -> Vec<String> {
+    let (user, rest) = hop.rsplit_once('@').map_or(("", hop), |(u, r)| (u, r));
+    let (host, port) = match rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((h, p)) => (h, p.strip_prefix(':').unwrap_or("")),
+        // more than one colon without brackets is a bare IPv6 address
+        None if rest.matches(':').count() == 1 => rest.split_once(':').unwrap_or((rest, "")),
+        None => (rest, ""),
+    };
+    let mut a = Vec::new();
+    if !user.is_empty() { a.extend(["-l".to_string(), user.to_string()]); }
+    if !port.is_empty() { a.extend(["-p".to_string(), port.to_string()]); }
+    a.push(host.to_string());
+    a
+}
+
+/// `chickenwing wg-jump <vpn> <jump hosts> <host> <port>`: the ProxyCommand of a session behind
+/// jump hosts. Does what `ssh -J` does (ssh -W on the last one), with the VPN under the first.
+pub fn jump(args: &[String]) -> i32 {
+    let run = || -> Result<i32, String> {
+        let [vpn, hops, host, port] = args else { return Err("usage: wg-jump <vpn> <jump hosts> <host> <port>".into()) };
+        let (before, last) = hops.rsplit_once(',').unwrap_or(("", hops));
+        let mut cmd = crate::child::foreground("ssh");
+        if let Some(f) = std::env::var_os(CONFIG_ENV).filter(|f| !f.is_empty()) { cmd.arg("-F").arg(f); }
+        cmd.args(proxy_args(vpn, before)?);
+        let host = host.trim_matches(['[', ']']);
+        cmd.args(["-W", &format!("[{host}]:{port}")]).args(hop_args(last));
+        // the release build has no console of its own on Windows: without ours, ssh would open a
+        // new window for its questions
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            unsafe extern "system" { fn AttachConsole(pid: u32) -> i32; }
+            unsafe { AttachConsole(u32::MAX); } // the parent's
+        }
+        let status = cmd.status().map_err(|e| format!("ssh: {e}"))?;
+        Ok(status.code().unwrap_or(1))
+    };
+    run().unwrap_or_else(|e| { eprintln!("ChickenWing VPN: {e}"); 1 })
 }
 
 #[cfg(test)]
@@ -718,10 +848,10 @@ mod tests {
         let c = Config::parse(CONF).unwrap();
         assert_eq!(c.addresses, vec![("10.8.0.2".parse().unwrap(), 24), ("fd00::2".parse().unwrap(), 128)]);
         assert_eq!(c.dns, vec!["10.8.0.1".parse::<IpAddr>().unwrap()]);
-        assert_eq!((c.endpoint.as_str(), c.keepalive, c.mtu), ("vpn.example.org:51820", Some(25), 1420));
-        assert_eq!(c.peer_key, [1u8; 32]);
-        assert_eq!(c.preshared_key, Some([2u8; 32]));
-        assert_eq!(c.allowed_ips, vec!["10.8.0.0/24", "192.168.1.0/24"]);
+        let p = &c.peers[0];
+        assert_eq!((c.peers.len(), p.endpoint.as_str(), p.keepalive, c.mtu), (1, "vpn.example.org:51820", Some(25), 1420));
+        assert_eq!((p.key, p.preshared_key), ([1u8; 32], Some([2u8; 32])));
+        assert_eq!(p.allowed_ips, vec![("10.8.0.0".parse().unwrap(), 24), ("192.168.1.0".parse().unwrap(), 24)]);
         assert!(c.to_text().len() < 600); // the Windows keyring holds 1280 characters
         assert_eq!(Config::parse(&c.to_text()).unwrap(), c);
     }
@@ -730,7 +860,22 @@ mod tests {
     fn config_says_what_is_missing() {
         assert!(Config::parse("[Interface]\nAddress=10.0.0.2\n").unwrap_err().contains("Endpoint"));
         assert!(Config::parse(&CONF.replace("aAAA", "!!!!")).unwrap_err().contains("PrivateKey"));
-        assert!(Config::parse(&format!("{CONF}[Peer]\nPublicKey = x\n")).unwrap_err().contains("more than one"));
+        assert!(Config::parse(&format!("{CONF}[Peer]\nPublicKey = x\n")).unwrap_err().contains("PublicKey"));
+        assert!(Config::parse(&format!("{CONF}[Peer]\nEndpoint = b:1\nPublicKey = {}\n", b64(&[3; 32]))).unwrap_err().contains("AllowedIPs"));
+    }
+
+    #[test]
+    fn several_peers_survive_and_one_that_cannot_be_called_is_left_out() {
+        let more = format!("{CONF}\n[Peer]\nPublicKey = {}\nAllowedIPs = 10.8.0.9/32\n[Peer]\nPublicKey = {}\nEndpoint = b.example.org:1\nAllowedIPs = 10.8.0.128/25, fd00::/64\n", b64(&[3; 32]), b64(&[4; 32]));
+        let c = Config::parse(&more).unwrap();
+        assert_eq!(c.endpoint_text(), "vpn.example.org:51820, b.example.org:1");
+        assert_eq!((c.peers[1].key, c.peers[1].preshared_key, c.peers[1].keepalive), ([4; 32], None, None));
+        assert_eq!(Config::parse(&c.to_text()).unwrap(), c);
+        let routes: Vec<_> = c.peers.iter().map(|p| p.allowed_ips.clone()).collect();
+        let to = |ip: &str| route(&routes, ip.parse().unwrap());
+        assert_eq!((to("10.8.0.5"), to("10.8.0.200"), to("fd00::9"), to("192.168.2.1")), (Some(0), Some(1), Some(1), None));
+        assert_eq!(route(&routes[..1], "192.168.2.1".parse().unwrap()), Some(0)); // a single peer takes everything
+        assert_eq!(route(&[vec![("0.0.0.0".parse().unwrap(), 0)], vec![]], "1.2.3.4".parse().unwrap()), Some(0));
     }
 
     fn keypair(seed: u8) -> ([u8; 32], [u8; 32]) {
@@ -744,10 +889,14 @@ mod tests {
     /// The far end of the tunnel: the same stack, with a TCP service on 10.9.0.1:22 that
     /// greets and then echoes in upper case. `mood` can make it misbehave.
     fn far_end(private: [u8; 32], peer_key: [u8; 32], mood: Arc<AtomicUsize>) -> SocketAddr {
+        far_end_at("10.9.0.1", "SSH-2.0-test\r\n", private, peer_key, mood)
+    }
+
+    fn far_end_at(ip: &'static str, greeting: &'static str, private: [u8; 32], peer_key: [u8; 32], mood: Arc<AtomicUsize>) -> SocketAddr {
         let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = udp.local_addr().unwrap();
         std::thread::spawn(move || {
-            let mut stack = Stack::new(udp, None, private, peer_key, None, None, &[("10.9.0.1".parse().unwrap(), 24)], 1420).unwrap();
+            let mut stack = Stack::new(vec![Link::new(udp, None, private, &Peer { key: peer_key, ..Default::default() }).unwrap()], vec![vec![]], &[(ip.parse().unwrap(), 24)], 1420);
             let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0u8; 65536]), tcp::SocketBuffer::new(vec![0u8; 65536]));
             s.listen(22).unwrap();
             let h = stack.sockets.add(s);
@@ -756,7 +905,7 @@ mod tests {
                 if mood.load(Relaxed) == VANISHED { return; }
                 let busy = stack.turn();
                 let s = stack.sockets.get_mut::<tcp::Socket>(h);
-                if s.may_send() && !greeted { s.send_slice(b"SSH-2.0-test\r\n").unwrap(); greeted = true; }
+                if s.may_send() && !greeted { s.send_slice(greeting.as_bytes()).unwrap(); greeted = true; }
                 let mut buf = [0u8; 4096];
                 if s.can_recv() && s.can_send() {
                     let n = s.recv_slice(&mut buf).unwrap();
@@ -789,7 +938,7 @@ mod tests {
         let endpoint = far_end(server_private, client_public, Arc::default());
         let conf = Config {
             private_key: client_private, addresses: vec![("10.9.0.2".parse().unwrap(), 32)], dns: vec![], mtu: 1420,
-            peer_key: server_public, preshared_key: None, endpoint: endpoint.to_string(), allowed_ips: vec![], keepalive: None,
+            peers: vec![Peer { key: server_public, endpoint: endpoint.to_string(), ..Default::default() }],
         }.to_text();
         let vpns = Vpns::new(move |id| (id == "office").then(|| conf.clone())).unwrap();
         let (port, token) = vpns.env().split_once(':').unwrap();
@@ -840,7 +989,7 @@ mod tests {
             let endpoint = far_end(server_private, client_public, mood.clone());
             let conf = Config {
                 private_key: client_private, addresses: vec![("10.9.0.2".parse().unwrap(), 32)], dns: vec![], mtu: 1420,
-                peer_key: server_public, preshared_key: None, endpoint: endpoint.to_string(), allowed_ips: vec![], keepalive: None,
+                peers: vec![Peer { key: server_public, endpoint: endpoint.to_string(), ..Default::default() }],
             }.to_text();
             let vpns = Vpns::new(move |_| Some(conf.clone())).unwrap();
             let (port, token) = vpns.env().split_once(':').unwrap();
@@ -865,16 +1014,100 @@ mod tests {
     }
 
     #[test]
+    fn each_host_is_reached_through_its_own_peer() {
+        let (client_private, client_public) = keypair(21);
+        let ends = [("10.9.1.1", "peer one\n", 23u8), ("10.9.2.1", "peer two\n", 25u8)];
+        let peers = ends.iter().map(|(ip, greeting, seed)| {
+            let (private, public) = keypair(*seed);
+            let endpoint = far_end_at(ip, greeting, private, client_public, Arc::default());
+            Peer { key: public, endpoint: endpoint.to_string(), allowed_ips: vec![(ip.parse().unwrap(), 24)], ..Default::default() }
+        }).collect();
+        let conf = Config { private_key: client_private, addresses: vec![("10.9.0.2".parse().unwrap(), 32)], dns: vec![], mtu: 1420, peers }.to_text();
+        let vpns = Vpns::new(move |_| Some(conf.clone())).unwrap();
+        let (port, token) = vpns.env().split_once(':').unwrap();
+        let ask = |host: &str| {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port.parse::<u16>().unwrap())).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            s.write_all(format!("{token} office {host} 22\n").as_bytes()).unwrap();
+            s
+        };
+        let (mut one, mut two) = (ask("10.9.1.1"), ask("10.9.2.1"));
+        assert_eq!(read_some(&mut one, 12), "OK\npeer one\n");
+        assert_eq!(read_some(&mut two, 12), "OK\npeer two\n");
+        assert_eq!((vpns.status().len(), vpns.status()[0].sessions), (1, 2));
+        assert!(read_some(&mut ask("10.9.3.1"), 99).starts_with("ERR 10.9.3.1 is not behind any peer"));
+    }
+
+    #[test]
     fn the_stack_does_not_notice_sleep() {
         let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let mut stack = Stack::new(udp, None, [1; 32], [2; 32], None, None, &[], 1420).unwrap();
+        let mut stack = Stack::new(vec![Link::new(udp, None, [1; 32], &Peer { key: [2; 32], ..Default::default() }).unwrap()], vec![vec![]], &[], 1420);
         let before = stack.clock;
         stack.ticked = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
         assert_eq!(stack.now() - before, smoltcp::time::Duration::from_secs(1));
     }
 
-    /// The whole way with the real programs: `ssh` runs the built app as its ProxyCommand and
-    /// logs in to a host behind a real WireGuard peer. Needs that peer, so it is run by hand:
+    /// A WireGuard peer that hands every connection to 10.9.0.1:22 on to `target` on this
+    /// computer, one at a time.
+    fn gateway(private: [u8; 32], peer_key: [u8; 32], target: SocketAddr) -> SocketAddr {
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = udp.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut stack = Stack::new(vec![Link::new(udp, None, private, &Peer { key: peer_key, ..Default::default() }).unwrap()], vec![vec![]], &[("10.9.0.1".parse().unwrap(), 24)], 1420);
+            let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]), tcp::SocketBuffer::new(vec![0u8; TCP_BUFFER]));
+            s.listen(22).unwrap();
+            let h = stack.sockets.add(s);
+            let mut conn: Option<Conn> = None;
+            loop {
+                let mut busy = stack.turn();
+                let s = stack.sockets.get_mut::<tcp::Socket>(h);
+                if conn.is_none() && s.may_send() {
+                    let stream = TcpStream::connect(target).unwrap();
+                    stream.set_nonblocking(true).unwrap();
+                    conn = Some(Conn { stream, port: 22, link: 0, state: State::Open(h), since: Instant::now(),
+                        to_local: vec![], to_remote: vec![], local_eof: false, remote_eof: false });
+                }
+                if let Some(c) = &mut conn { busy |= copy(c, s); }
+                if !s.is_open() { conn = None; s.listen(22).unwrap(); }
+                stack.flush();
+                if !busy { std::thread::sleep(Duration::from_millis(1)); }
+            }
+        });
+        addr
+    }
+
+    /// The whole way with the real programs, on one computer: `ssh` -> the built app as its
+    /// ProxyCommand -> the tunnel -> a real sshd, straight and through jump hosts.
+    /// CW_E2E_SSHD=<port of an sshd on 127.0.0.1> CW_E2E_BIN=<chickenwing binary>
+    /// CW_E2E_CONFIG=<ssh config with the key and the user for every host>
+    /// cargo test real_sshd -- --ignored
+    #[test]
+    #[ignore]
+    fn real_sshd_behind_the_vpn_and_jump_hosts() {
+        let sshd: u16 = std::env::var("CW_E2E_SSHD").unwrap().parse().unwrap();
+        let (config, bin) = (std::env::var("CW_E2E_CONFIG").unwrap(), std::env::var("CW_E2E_BIN").unwrap());
+        let (server_private, server_public) = keypair(31);
+        let (client_private, client_public) = keypair(33);
+        let endpoint = gateway(server_private, client_public, (Ipv4Addr::LOCALHOST, sshd).into());
+        let conf = Config { private_key: client_private, addresses: vec![("10.9.0.2".parse().unwrap(), 32)], dns: vec![], mtu: 1420,
+            peers: vec![Peer { key: server_public, endpoint: endpoint.to_string(), ..Default::default() }] }.to_text();
+        let vpns = Vpns::new(move |_| Some(conf.clone())).unwrap();
+        // a jump host is the same sshd seen from its own side
+        let near = format!("127.0.0.1:{sshd}");
+        for (jump, host, port) in [("".into(), "10.9.0.1", 22), ("10.9.0.1".into(), "127.0.0.1", sshd), (format!("10.9.0.1:22,{near}"), "127.0.0.1", sshd)] {
+            let test_exe = crate::child::helper_exe().unwrap().to_string_lossy().into_owned();
+            let proxy: Vec<String> = proxy_args("e2e", &jump).unwrap().iter().map(|a| a.replace(&test_exe, &bin)).collect();
+            let out = std::process::Command::new("ssh")
+                .args(["-F", &config]).args(&proxy).args(["-p", &port.to_string(), host, "echo wing-$((40+2))"])
+                .env(ENV, vpns.env()).env(CONFIG_ENV, &config).output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            println!("jump {jump:?}: {text}");
+            assert!(out.status.success() && text.contains("wing-"), "jump {jump:?}");
+        }
+        assert!(vpns.status()[0].rx > 0);
+    }
+
+    /// The same against a WireGuard peer elsewhere. Needs that peer, so it is run by hand:
     /// CW_E2E_CONF=<wg config> CW_E2E_BIN=<chickenwing binary> CW_E2E_SSH="<ssh arguments>"
     /// cargo test real_ssh -- --ignored
     #[test]
@@ -895,9 +1128,19 @@ mod tests {
 
     #[test]
     fn proxy_command_quotes_the_program() {
-        let a = proxy_args("abc").unwrap();
+        let a = proxy_args("abc", "").unwrap();
         assert_eq!(a[0], "-o");
         assert!(a[1].starts_with("ProxyCommand=") && a[1].ends_with(" wg-pipe abc %h %p"));
-        assert!(proxy_args("x; rm -rf ~").is_err());
+        assert!(proxy_args("x; rm -rf ~", "").is_err());
+        assert!(proxy_args("abc", "me@bastion:2222, gw").unwrap()[1].ends_with(" wg-jump abc me@bastion:2222,gw %h %p"));
+        for bad in ["-oProxyCommand=id", "a;id", "a b", "u@-x", "$(id)"] { assert!(proxy_args("abc", bad).is_err(), "{bad}"); }
+    }
+
+    #[test]
+    fn jump_hosts_become_ssh_arguments() {
+        assert_eq!(hop_args("bastion"), ["bastion"]);
+        assert_eq!(hop_args("me@bastion:2222"), ["-l", "me", "-p", "2222", "bastion"]);
+        assert_eq!(hop_args("[fd00::1]:22"), ["-p", "22", "fd00::1"]);
+        assert_eq!(hop_args("fd00::1"), ["fd00::1"]);
     }
 }

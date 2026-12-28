@@ -9,3 +9,9 @@ node_modules
 !.env.example
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+/build-flatpak
+/.flatpak-builder
+/repo
+/flatpak/*.deb
+*.flatpak
