@@ -451,6 +451,21 @@
   }
   const vpnUsage = (id: string) =>
     store.groups.filter((g) => g.vpn === id).length + store.hosts.filter((h) => h.vpn === id).length;
+  const vpnNote = (h: Host) => {
+    const v = vpnOf(h, store.groups, store.vpns);
+    return v && !v.off ? ` · VPN ${v.name}` : "";
+  };
+  /** Off = new sessions go directly; the ones already in the tunnel stay until they end. */
+  function switchVpn(id: string, on: boolean) {
+    const v = store.vpns.find((x) => x.id === id);
+    if (!v) return;
+    v.off = !on;
+    persist();
+    const running = vpnLive.find((s) => s.id === id);
+    if (on || !running) return;
+    if (running.sessions) say(`${v.name} is off for new sessions. ${running.sessions} open one${running.sessions === 1 ? " stays" : "s stay"} in it`);
+    else disconnectVpn(id);
+  }
   function renameVpn(id: string, name: string) {
     const v = store.vpns.find((x) => x.id === id);
     if (v) { v.name = name; persist(); }
@@ -1112,7 +1127,7 @@
                       <div class="addr" title={address}>{address}</div>
                       {#if h.tags.length || vpn}
                         <div class="tags">
-                          {#if vpn}<span class={["vpn", { on: vpnOn(vpn.id) }]} title={vpnOn(vpn.id) ? `Through the VPN ${vpn.name}, connected` : `Connects through the VPN ${vpn.name}`}><Icon name="shield" size={11} />{vpn.name}</span>{/if}
+                          {#if vpn}<span class={["vpn", { on: vpnOn(vpn.id) && !vpn.off, off: vpn.off }]} title={vpn.off ? `The VPN ${vpn.name} is switched off: connects directly` : vpnOn(vpn.id) ? `Through the VPN ${vpn.name}, connected` : `Connects through the VPN ${vpn.name}`}><Icon name="shield" size={11} />{vpn.name}</span>{/if}
                           {#each h.tags as t}<span>{t}</span>{/each}
                         </div>
                       {/if}
@@ -1189,7 +1204,7 @@
       <div class="pane-head">
         <span class="dot" style:background={p.ended ? "#6b7280" : colorOf(p.host)}></span>
         <span class="pane-title">{p.files ? "Files · " : ""}{p.host?.label ?? "Local"}</span>
-        {#if p.host}<span class="pane-addr">{target(effective(p.host, store.groups, store.logins))}{vpnOf(p.host, store.groups, store.vpns) ? ` · VPN ${vpnOf(p.host, store.groups, store.vpns)?.name}` : ""}</span>{/if}
+        {#if p.host}<span class="pane-addr">{target(effective(p.host, store.groups, store.logins))}{vpnNote(p.host)}</span>{/if}
         <span class="spacer"></span>
         <button class={["icon", "small", { on: t.broadcast }]} title="Cluck to all: type in every pane (Ctrl+Shift+B)" onclick={() => toggleBroadcast(t)}>📢</button>
         <button class="icon small" title="Pop out into its own tab (stays connected)" onclick={() => popOut(t.id, p.id)}>⇱</button>
@@ -1359,7 +1374,7 @@
 {/if}
 
 {#if showVpns}
-  <VpnEditor vpns={store.vpns} live={vpnLive} ondisconnect={disconnectVpn} usage={vpnUsage} onstore={(s) => (store = s)} onrename={renameVpn} onclose={() => (showVpns = false)} />
+  <VpnEditor vpns={store.vpns} live={vpnLive} ondisconnect={disconnectVpn} usage={vpnUsage} onstore={(s) => (store = s)} onswitch={switchVpn} onrename={renameVpn} onclose={() => (showVpns = false)} />
 {/if}
 {#if showAbout}
   <About onclose={() => (showAbout = false)} />
@@ -1630,6 +1645,7 @@
     font-family: "JetBrains Mono", monospace; }
   .tags { display: flex; gap: 4px; margin-top: 7px; flex-wrap: wrap; }
   .tags .vpn { display: inline-flex; align-items: center; gap: 3px; }
+  .tags .vpn.off { text-decoration: line-through; opacity: .6; }
   .tags .vpn.on, .n.vpn-on { color: #27ae60; }
   .tags span { font-size: 11px; background: var(--chip); color: var(--muted); padding: 1px 6px; border-radius: 4px; overflow-wrap: anywhere; }
   .card-actions { grid-area: actions; display: flex; }

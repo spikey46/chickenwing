@@ -209,7 +209,7 @@ fn wg_import(path: String) -> Result<Store, String> {
     secrets::set_long(&wg_secret(&id), &cfg.to_text()).map_err(|e| format!("Keyring: {e}"))?;
     let name = std::path::Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or("VPN".into());
     let mut s = store::load()?;
-    s.vpns.push(store::Vpn { id, name, endpoint: cfg.endpoint_text(), address: cfg.address_text() });
+    s.vpns.push(store::Vpn { id, name, endpoint: cfg.endpoint_text(), address: cfg.address_text(), off: false });
     store::save(&s)?;
     Ok(s)
 }
@@ -250,6 +250,7 @@ struct Ready {
 fn prepare(vpns: &Vpns, host: &store::Host, groups: &[store::Group], logins: &[store::Login]) -> Result<Ready, String> {
     let (mut h, pw) = store::resolve_full(host, groups, logins);
     let (mut args, mut env) = (Vec::new(), Vec::new());
+    if h.vpn.is_some() && store::load()?.vpn_off(h.vpn.as_deref()) { h.vpn = None; }
     if let Some(id) = &h.vpn {
         let vpns = vpns.as_ref().ok_or("The VPN could not start on this computer")?;
         args = wg::proxy_args(id, &h.jump)?;

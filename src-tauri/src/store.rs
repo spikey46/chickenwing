@@ -129,6 +129,8 @@ pub struct Vpn {
     pub endpoint: String,
     /// Our address(es) inside the tunnel.
     pub address: String,
+    /// Switched off on this computer: its hosts are connected to directly.
+    pub off: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -254,6 +256,7 @@ impl Store {
         own.forwards.retain(|f| !f.remote);
         own.server = None;
         own.sync = None;
+        for v in &mut own.vpns { v.off = false; }
         own.drop_dangling();
         let s = serde_json::to_string_pretty(&own).map_err(|e| e.to_string())?;
         fs::write(path, s).map_err(|e| format!("{path}: {e}"))
@@ -307,6 +310,11 @@ impl Store {
     }
 
     /// Forgets parents and groups that no longer exist.
+    /// Whether this VPN is switched off here, so that its hosts are connected to directly.
+    pub fn vpn_off(&self, id: Option<&str>) -> bool {
+        self.vpns.iter().any(|v| v.off && Some(v.id.as_str()) == id)
+    }
+
     pub fn drop_dangling(&mut self) {
         let ids: HashSet<String> = self.groups.iter().map(|g| g.id.clone()).collect();
         for g in &mut self.groups {
@@ -699,6 +707,8 @@ mod tests {
         s.hosts.push(Host { id: "c".into(), ..Default::default() });
         let vpn = |s: &Store, i: usize| resolve_full(&s.hosts[i], &s.groups, &s.logins).0.vpn;
         assert_eq!((vpn(&s, 0).as_deref(), vpn(&s, 1).as_deref(), vpn(&s, 2)), (Some("office"), Some("lab"), None));
+        s.vpns[0].off = true;
+        assert!(s.vpn_off(Some("office")) && !s.vpn_off(Some("lab")) && !s.vpn_off(None));
         s.vpns.remove(0);
         s.drop_dangling();
         assert_eq!((vpn(&s, 0), vpn(&s, 1).as_deref()), (None, Some("lab")));

@@ -5,7 +5,7 @@
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { api, type Store, type Vpn, type VpnStatus } from "./api";
 
-  let { vpns, live, usage, onstore, onrename, ondisconnect, onclose }: {
+  let { vpns, live, usage, onstore, onswitch, onrename, ondisconnect, onclose }: {
     vpns: Vpn[];
     /** The VPNs that are running now. */
     live: VpnStatus[];
@@ -13,6 +13,7 @@
     usage: (id: string) => number;
     /** The store after a VPN was added or removed. */
     onstore: (s: Store) => void;
+    onswitch: (id: string, on: boolean) => void;
     onrename: (id: string, name: string) => void;
     onclose: () => void;
   } = $props();
@@ -55,12 +56,18 @@
     <div class="list">
       {#each vpns as v (v.id)}
         {const s = $derived(statusOf(v.id))}
+        <div class={["item", { off: v.off }]}>
         <button class="row" onclick={() => { edit = { ...v }; error = ""; }}>
           <span class="name"><span class={["dot", { on: s?.connected, trying: s && !s.connected }]}></span>{v.name}</span>
           <span class="meta">{v.endpoint} · {v.address}</span>
-          <span class="meta plain">{s ? (s.connected ? `Connected · ${sessions(s.sessions)} · ↓ ${size(s.rx)} ↑ ${size(s.tx)}` : "Connecting…") : "Off · connects when a session needs it"}</span>
+          <span class="meta plain">{s ? (s.connected ? `Connected · ${sessions(s.sessions)} · ↓ ${size(s.rx)} ↑ ${size(s.tx)}` : "Connecting…") : v.off ? "Not used on this computer · hosts are connected to directly" : "Idle · connects when a session needs it"}</span>
           <span class="uses">{usage(v.id)} used</span>
         </button>
+        <label class="switch" title={v.off ? "Switch the VPN on" : "Switch the VPN off on this computer, for example when you are at work: its hosts are then connected to directly"}>
+          <input type="checkbox" role="switch" checked={!v.off} aria-label="Use {v.name}" onchange={(e) => onswitch(v.id, e.currentTarget.checked)} />
+          {v.off ? "Off" : "On"}
+        </label>
+        </div>
       {:else}
         <p class="empty">No VPN yet. Import the .conf file you would give to the WireGuard app.</p>
       {/each}
@@ -81,7 +88,7 @@
       <label>Address in the VPN <input value={edit.address} readonly /></label>
       <div class="status">
         <span class={["dot", { on: editLive?.connected, trying: editLive && !editLive.connected }]}></span>
-        <span>{editLive ? (editLive.connected ? `Connected · ${sessions(editLive.sessions)} · ↓ ${size(editLive.rx)} ↑ ${size(editLive.tx)}` : `Connecting… no answer from ${edit.endpoint} yet`) : "Off · connects when a session needs it"}</span>
+        <span>{editLive ? (editLive.connected ? `Connected · ${sessions(editLive.sessions)} · ↓ ${size(editLive.rx)} ↑ ${size(editLive.tx)}` : `Connecting… no answer from ${edit.endpoint} yet`) : edit.off ? "Switched off on this computer" : "Idle · connects when a session needs it"}</span>
         {#if editLive}
           <button type="button" class="ghost" title="Closes the tunnel now. It closes by itself a minute after its last session."
                   onclick={() => edit && ondisconnect(edit.id)}>{editLive.sessions ? `Disconnect (ends ${sessions(editLive.sessions)})` : "Disconnect"}</button>
@@ -113,6 +120,10 @@
   .hint { color: var(--faint); font-size: 11px; }
   .note { font-size: 11px; color: var(--faint); margin: 0; line-height: 1.5; }
   .list { display: flex; flex-direction: column; gap: 6px; }
+  .item { display: flex; align-items: center; gap: 10px; }
+  .item .row { flex: 1; min-width: 0; }
+  .item.off .row { opacity: .6; }
+  .switch { flex-direction: row; align-items: center; gap: 6px; flex: 0 0 48px; cursor: pointer; }
   .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; text-align: left; background: var(--bg);
     border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; color: var(--text); cursor: pointer; }
   .row:hover { border-color: var(--accent); }
