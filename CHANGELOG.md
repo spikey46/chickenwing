@@ -9,6 +9,7 @@ What changed in each release of ChickenWing. The app shows this list under About
 - Port forwarding in the background: local, remote and SOCKS, switched on and off in the left bar
 - Sync between your own computers over WebDAV or git, encrypted with your passphrase
 - Export to ~/.ssh/config, so your hosts work with plain ssh too
+- VPN: an on/off switch for this computer. When it is off, for example at work, its hosts are connected to directly
 - VPN: works together with jump hosts, and with configs that have more than one peer
 - Shared hosts can be changed, moved and deleted from the app, when the server allows it
 - Shared snippets and port forwardings from the server show up beside your own. Shared snippets are only typed, never run by themselves

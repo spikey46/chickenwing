@@ -65,7 +65,7 @@ fn unseal(pass: &str, file: &[u8]) -> Result<Vec<u8>, String> {
 // What is synced, and merging it
 
 /// Your own entries. Not the ones a ChickenWing Server shares, not the links to servers, and
-/// not whether a password is saved: that is a matter of each computer's keyring.
+/// not whether a password is saved or a VPN switched off: that is a matter of each computer.
 fn own(s: &Store) -> Store {
     let mut o = Store { version: s.version, groups: s.groups.clone(), hosts: s.hosts.clone(), logins: s.logins.clone(),
         vpns: s.vpns.clone(), snippets: s.snippets.clone(), forwards: s.forwards.clone(), ..Default::default() };
@@ -74,6 +74,7 @@ fn own(s: &Store) -> Store {
     o.snippets.retain(|s| !s.remote);
     o.forwards.retain(|f| !f.remote && !of_server(&f.host));
     for l in &mut o.logins { l.has_password = false; }
+    for v in &mut o.vpns { v.off = false; } // a computer at work is on the inside already
     o
 }
 
@@ -172,6 +173,7 @@ pub fn merge_into(now: Store, fetched: &Fetched, base: Option<Store>, has_passwo
     let mut store = now;
     let kept: HashMap<String, bool> = store.logins.iter().map(|l| (l.id.clone(), l.has_password)).collect();
     let mut m = merged.clone();
+    for v in &mut m.vpns { v.off = store.vpn_off(Some(&v.id)); }
     for l in &mut m.logins { l.has_password = kept.get(&l.id).copied().unwrap_or_else(|| has_password(&l.id)); }
     store.groups = m.groups.into_iter().chain(store.groups.into_iter().filter(|g| g.remote)).collect();
     store.hosts = m.hosts.into_iter().chain(store.hosts.into_iter().filter(|h| h.remote)).collect();
@@ -373,6 +375,7 @@ mod tests {
         now.hosts.push(Host { remote: true, ..host("srv-h1", "shared") });
         now.logins.push(Login { id: "L".into(), has_password: true, ..Default::default() });
         now.forwards.push(Forward { id: "f".into(), host: "srv-h1".into(), ..Default::default() });
+        now.vpns.push(Vpn { id: "V".into(), off: true, ..Default::default() });
         now.sync = Some(SyncLink { kind: "git".into(), ..Default::default() });
         let there = Store { logins: vec![Login { id: "L".into(), ..Default::default() }, Login { id: "N".into(), ..Default::default() }], ..hosts(&[("other", "1")]) };
         let (m, file) = merge_into(now, &Fetched { store: Some(there), mark: None }, None, |id| id == "N");
@@ -381,6 +384,7 @@ mod tests {
         assert!(file.sync.is_none() && file.forwards.is_empty() && file.logins.iter().all(|l| !l.has_password));
         assert_eq!(list(&m.store), [("mine", "1"), ("other", "1"), ("srv-h1", "shared")]);
         assert!(m.store.sync.is_some() && m.store.forwards.len() == 1 && m.store.logins.iter().all(|l| l.has_password));
+        assert!(m.store.vpns[0].off && !file.vpns[0].off);
         // the next round has nothing to do
         let (again, _) = merge_into(m.store, &Fetched { store: Some(file.clone()), mark: None }, Some(file), |_| false);
         assert!(!again.changed && !again.push);

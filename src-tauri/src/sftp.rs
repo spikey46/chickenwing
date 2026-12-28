@@ -153,7 +153,7 @@ impl Client {
         Ok(Client { out: Mutex::new(Box::new(out)), waiting, next: AtomicU32::new(1) })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn alive(&self) -> bool { self.waiting.lock().is_some() }
 
     fn send(&self, kind: u8, body: Body) -> Res<Receiver<Answer>> {
@@ -308,7 +308,7 @@ impl<'a> Progress<'a> {
     }
 }
 
-struct Job { from: String, to: PathBuf, size: u64, mode: u32 }
+struct Job { from: String, to: PathBuf, size: u64, #[cfg_attr(not(unix), allow(dead_code))] mode: u32 }
 
 impl Client {
     /// Downloads files and folders into `dir`. Returns how many files, and the ones left out

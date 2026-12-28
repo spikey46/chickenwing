@@ -1,11 +1,11 @@
 # ChickenWing as a Flatpak, made from the .deb of the same build.
 #   cp src-tauri/target/release/bundle/deb/*.deb flatpak/chickenwing.deb
 #   flatpak-builder --user --install --force-clean --install-deps-from=flathub build-flatpak flatpak/si.spikey.chickenwing.yml
-# Inside the sandbox `ssh`, `git` and the local shell are the ones of the runtime. They see ~/.ssh
+# Inside the sandbox `ssh` and the local shell are the ones of the runtime, and `git` is taken from its SDK. They see ~/.ssh
 # and your ssh-agent, and nothing else of the home folder but Downloads.
 app-id: si.spikey.chickenwing
 runtime: org.gnome.Platform
-runtime-version: '49'
+runtime-version: '50'
 sdk: org.gnome.Sdk
 command: chickenwing
 finish-args:
@@ -19,6 +19,7 @@ finish-args:
   - --filesystem=xdg-download
   # saved passwords (GNOME Keyring, KWallet)
   - --talk-name=org.freedesktop.secrets
+  - --env=GIT_EXEC_PATH=/app/libexec/git-core
 modules:
   - name: chickenwing
     buildsystem: simple
@@ -28,6 +29,10 @@ modules:
     build-commands:
       - ar x chickenwing.deb && tar -xf data.tar.*
       - install -Dm755 usr/bin/chickenwing -t /app/bin
+      # the runtime has the libraries of git, but not git itself (needed for sync over git)
+      - install -Dm755 /usr/bin/git -t /app/bin
+      - install -Dm755 "$(git --exec-path)/git-remote-http" -t /app/libexec/git-core
+      - ln -s git-remote-http /app/libexec/git-core/git-remote-https
       - install -Dm644 usr/share/metainfo/si.spikey.chickenwing.metainfo.xml -t /app/share/metainfo
       - install -Dm644 usr/share/applications/ChickenWing.desktop /app/share/applications/si.spikey.chickenwing.desktop
       - desktop-file-edit --set-icon=si.spikey.chickenwing /app/share/applications/si.spikey.chickenwing.desktop

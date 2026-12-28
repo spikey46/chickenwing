@@ -12,8 +12,9 @@ $ssh = "$env:WINDIR\System32\OpenSSH"
 $tmp = Join-Path $env:RUNNER_TEMP "e2e-ssh"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 $fwd = $tmp.Replace('\', '/')
-& "$ssh\ssh-keygen.exe" -q -t ed25519 -N '""' -f "$tmp\host"
-& "$ssh\ssh-keygen.exe" -q -t ed25519 -N '""' -f "$tmp\key"
+# (PowerShell 7 passes an empty argument as it is; '""' would be a passphrase of two quotes)
+& "$ssh\ssh-keygen.exe" -q -t ed25519 -N '' -f "$tmp\host"
+& "$ssh\ssh-keygen.exe" -q -t ed25519 -N '' -f "$tmp\key"
 @"
 Port $port
 ListenAddress 127.0.0.1

@@ -78,6 +78,8 @@ export interface Vpn {
   name: string;
   endpoint: string;
   address: string;
+  /** Switched off on this computer: its hosts are connected to directly. */
+  off?: boolean;
 }
 
 /** A saved login; the password is in the OS keyring, never here. */

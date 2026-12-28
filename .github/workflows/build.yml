@@ -122,7 +122,7 @@ jobs:
           out=$(flatpak run --user si.spikey.chickenwing wg-pipe 2>&1 || true)
           echo "$out"
           grep -q "usage: wg-pipe" <<<"$out"
-          flatpak run --user --command=sh si.spikey.chickenwing -c 'ssh -V && git --version'
+          flatpak run --user --command=sh si.spikey.chickenwing -c 'ssh -V && git --version && git ls-remote https://github.com/spikey46/chickenwing.git HEAD'
 
       - uses: actions/upload-artifact@v4
         with:
