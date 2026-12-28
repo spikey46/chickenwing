@@ -24,7 +24,7 @@ pseudo-terminal, so whatever works in your terminal works here.
 
 </details>
 
-## Features (0.3)
+## Features
 
 - Host dashboard: groups in the sidebar, cards per host, colour per group
 - Left bar with the groups: open, close or pin it, also while connected (`Ctrl+Shift+L`). Tick *Show hosts* to connect straight from it
@@ -34,8 +34,14 @@ pseudo-terminal, so whatever works in your terminal works here.
 - Extra ssh arguments per host (e.g. `-J bastion`), with a preview of the exact command
 - Import from `~/.ssh/config` or any other OpenSSH config file (concrete `Host` entries; hosts from another file connect with `-F`)
 - Import from CSV with a header row: an address column (`Hostname`, `Host`, `Address` or `IP`) and optional `Label`/`Name`, `Group`/`Folder` (`A/B` nests), `Port`, `User`, `Tags`; `,` or `;` separated. A Termius export works as is
+- Files over SFTP beside the terminal (`Ctrl+Shift+F`): browse, upload and download files and folders (also by dropping them on the pane), rename, delete
+- Snippets: commands you type often, picked in a terminal with `Ctrl+Shift+P`
+- Port forwarding (local, remote, SOCKS) in the background, switched on and off in the app
+- WireGuard inside the app, for the sessions you pick only; also with several peers and together with jump hosts
+- Sync between your own computers over WebDAV (Nextcloud and others) or a git repository, encrypted with your passphrase. Saved passwords and VPN keys are not synced
+- Export to `~/.ssh/config`: your hosts work with plain `ssh name` too. They go to a file of their own, with one `Include` line in your config
 - Export hosts, groups and saved logins to one JSON file and import it on another machine (passwords stay in the OS keyring and are not exported)
-- Optional [ChickenWing Server](https://github.com/spikey46/chickenwing-server): shared hosts for a team, with permissions per person. In the app you pick your own login for them, they stay usable offline, and passwords and keys never leave your computer. Without a server the app works as before
+- Optional [ChickenWing Server](https://github.com/spikey46/chickenwing-server): shared hosts for a team, with permissions per person. In the app you pick your own login for them, they stay usable offline, you can change and delete them from the app when you have the permission to, and passwords and keys never leave your computer. Without a server the app works as before
 - Hosts stored as plain JSON in `~/.config/chickenwing/hosts.json` (one `.bak` kept)
 
 ### Chicken glossary
@@ -61,9 +67,22 @@ See [TODO.md](TODO.md).
 |---|---|
 | Debian, Ubuntu | `.deb` from [Releases](https://github.com/spikey46/chickenwing/releases/latest) |
 | Fedora, openSUSE | `.rpm` from [Releases](https://github.com/spikey46/chickenwing/releases/latest) |
+| Any Linux | `.AppImage` or `.flatpak` from [Releases](https://github.com/spikey46/chickenwing/releases/latest), see [AppImage and Flatpak](#appimage-and-flatpak) |
 | NixOS, or Nix on Linux | `nix run github:spikey46/chickenwing`, see [Nix](#nix) |
 | Windows | `-setup.exe` from [Releases](https://github.com/spikey46/chickenwing/releases/latest) |
 | macOS (Apple Silicon and Intel) | `.dmg` from [Releases](https://github.com/spikey46/chickenwing/releases/latest), see [macOS](#macos) |
+
+### AppImage and Flatpak
+
+The AppImage runs without installing: `chmod +x ChickenWing_*.AppImage`, then start it. It uses the `ssh` of your system.
+
+```sh
+flatpak install --user ./ChickenWing_*_x86_64.flatpak
+```
+
+The Flatpak runs in a sandbox: it brings its own OpenSSH and git, and sees `~/.ssh`, your ssh-agent and the Downloads
+folder, but no other files. A local terminal tab is a shell inside that sandbox. For the full use of your system choose
+one of the other packages.
 
 ### Nix
 
@@ -79,7 +98,7 @@ nix profile upgrade chickenwing                    # update it later
 This follows the `main` branch. For one particular release (0.4.9 or newer), add its tag:
 
 ```sh
-nix run github:spikey46/chickenwing/v0.4.9
+nix run github:spikey46/chickenwing/v0.5.0
 ```
 
 On NixOS, in the `flake.nix` of your system:

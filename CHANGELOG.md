@@ -2,6 +2,19 @@
 
 What changed in each release of ChickenWing. The app shows this list under About.
 
+## 0.5.0 - 2026-12-28
+
+- Files over SFTP, beside the terminal (Ctrl+Shift+F) or in a tab: browse, upload and download files and folders, also by dropping them on the pane, rename and delete
+- Snippets: commands you type often, picked in a terminal with Ctrl+Shift+P; with Cluck to all they go to every pane
+- Port forwarding in the background: local, remote and SOCKS, switched on and off in the left bar
+- Sync between your own computers over WebDAV or git, encrypted with your passphrase
+- Export to ~/.ssh/config, so your hosts work with plain ssh too
+- VPN: works together with jump hosts, and with configs that have more than one peer
+- Shared hosts can be changed, moved and deleted from the app, when the server allows it
+- Shared snippets and port forwardings from the server show up beside your own. Shared snippets are only typed, never run by themselves
+- Linux: AppImage and Flatpak
+- Windows: the local terminal opens PowerShell
+
 ## 0.4.9 - 2026-12-27
 
 - Nix package for Linux: `nix run github:spikey46/chickenwing`. Nothing else changed, on any system

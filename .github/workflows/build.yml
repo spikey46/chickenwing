@@ -1,7 +1,7 @@
 name: Build
 
 # Every push to main / PR: Rust tests and svelte-check on Linux, then release builds
-# uploaded as workflow artifacts: .deb + .rpm (Linux), the NSIS setup .exe (Windows) and a
+# uploaded as workflow artifacts: .deb, .rpm, .AppImage and .flatpak (Linux), the NSIS setup .exe (Windows) and a
 # universal .dmg (macOS, Apple Silicon + Intel; not signed or notarized).
 # The Nix package (flake.nix) is built as a check only: Nix users build it from the repo.
 # A pushed tag v* also publishes those files as a GitHub release, with latest.json for the
@@ -41,7 +41,8 @@ jobs:
           sudo -E apt-get install -y -q --no-install-recommends \
             build-essential curl file pkg-config rpm \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
-            libjavascriptcoregtk-4.1-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev
+            libjavascriptcoregtk-4.1-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev \
+            xdg-utils openssh-server
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -64,8 +65,21 @@ jobs:
       - name: Test release updater manifest
         run: bash .github/scripts/test-updater-manifest.sh
 
-      - name: Build (deb + rpm)
-        run: npm run tauri build -- --bundles deb,rpm
+      - name: Build (deb + rpm + AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1 # the bundling tools are AppImages, and the runner has no FUSE
+        run: npm run tauri build -- --bundles deb,rpm,appimage
+
+      - name: Test against a real sshd (VPN, jump hosts)
+        run: bash .github/scripts/e2e-ssh.sh src-tauri/target/release/chickenwing
+
+      - name: Check that the AppImage can run as the helper of ssh
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          out=$(./src-tauri/target/release/bundle/appimage/*.AppImage wg-pipe 2>&1 || true)
+          echo "$out"
+          grep -q "usage: wg-pipe" <<<"$out"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -74,6 +88,47 @@ jobs:
           path: |
             src-tauri/target/release/bundle/deb/*.deb
             src-tauri/target/release/bundle/rpm/*.rpm
+            src-tauri/target/release/bundle/appimage/*.AppImage
+
+  # like nix, not in the release job's `needs` result: without it a release has no .flatpak
+  flatpak:
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: chickenwing-linux-x86_64
+          path: dist
+
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Build the bundle
+        run: |
+          cp dist/deb/*.deb flatpak/chickenwing.deb
+          version=$(node -p 'require("./package.json").version')
+          flatpak-builder --user --install --force-clean --disable-rofiles-fuse --install-deps-from=flathub \
+            --repo=repo build-flatpak flatpak/si.spikey.chickenwing.yml
+          flatpak build-bundle repo "ChickenWing_${version}_x86_64.flatpak" si.spikey.chickenwing \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Check that it starts, and that its sandbox has ssh and git
+        run: |
+          out=$(flatpak run --user si.spikey.chickenwing wg-pipe 2>&1 || true)
+          echo "$out"
+          grep -q "usage: wg-pipe" <<<"$out"
+          flatpak run --user --command=sh si.spikey.chickenwing -c 'ssh -V && git --version'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chickenwing-linux-flatpak
+          if-no-files-found: error
+          path: '*.flatpak'
 
   # not in the release job's `needs`: a problem in nixpkgs must not hold up a release
   nix:
@@ -115,8 +170,17 @@ jobs:
 
       - run: npm ci
 
+      - run: npm run build # the tests compile the app, which embeds it
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Build (NSIS setup.exe)
         run: npm run tauri build -- --bundles nsis
+
+      - name: Test against a real sshd (VPN, jump hosts)
+        shell: pwsh
+        run: ./.github/scripts/e2e-ssh.ps1 src-tauri/target/release/chickenwing.exe
 
       - uses: actions/upload-artifact@v4
         with:
@@ -145,8 +209,16 @@ jobs:
 
       - run: npm ci
 
+      - run: npm run build # the tests compile the app, which embeds it
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
       - name: Build (universal .app and .dmg)
         run: npm run tauri build -- --target universal-apple-darwin --bundles app,dmg
+
+      - name: Test against a real sshd (VPN, jump hosts)
+        run: bash .github/scripts/e2e-ssh.sh src-tauri/target/universal-apple-darwin/release/chickenwing
 
       - uses: actions/upload-artifact@v4
         with:
@@ -160,7 +232,7 @@ jobs:
   release:
     # macOS runners are sometimes not available at all: release without the .dmg rather than not at all
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.linux.result == 'success' && needs.windows.result == 'success' }}
-    needs: [linux, windows, macos]
+    needs: [linux, flatpak, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -180,6 +252,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          find dist -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*-setup.exe' -o -name '*.dmg' \
+          find dist -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.flatpak' -o -name '*-setup.exe' -o -name '*.dmg' \
             -o -name '*.app.tar.gz' -o -name 'latest.json' \) -print0 \
             | xargs -0 gh release create "$GITHUB_REF_NAME" --title "ChickenWing ${GITHUB_REF_NAME#v}" --generate-notes

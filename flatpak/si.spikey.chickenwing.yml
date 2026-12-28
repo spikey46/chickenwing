@@ -1,0 +1,35 @@
+# ChickenWing as a Flatpak, made from the .deb of the same build.
+#   cp src-tauri/target/release/bundle/deb/*.deb flatpak/chickenwing.deb
+#   flatpak-builder --user --install --force-clean --install-deps-from=flathub build-flatpak flatpak/si.spikey.chickenwing.yml
+# Inside the sandbox `ssh`, `git` and the local shell are the ones of the runtime. They see ~/.ssh
+# and your ssh-agent, and nothing else of the home folder but Downloads.
+app-id: si.spikey.chickenwing
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+command: chickenwing
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=ssh-auth
+  - --filesystem=~/.ssh:create
+  - --filesystem=xdg-download
+  # saved passwords (GNOME Keyring, KWallet)
+  - --talk-name=org.freedesktop.secrets
+modules:
+  - name: chickenwing
+    buildsystem: simple
+    sources:
+      - type: file
+        path: chickenwing.deb
+    build-commands:
+      - ar x chickenwing.deb && tar -xf data.tar.*
+      - install -Dm755 usr/bin/chickenwing -t /app/bin
+      - install -Dm644 usr/share/metainfo/si.spikey.chickenwing.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 usr/share/applications/ChickenWing.desktop /app/share/applications/si.spikey.chickenwing.desktop
+      - desktop-file-edit --set-icon=si.spikey.chickenwing /app/share/applications/si.spikey.chickenwing.desktop
+      - sed -i -e 's|ChickenWing.desktop|si.spikey.chickenwing.desktop|' -e 's|<icon type="stock">chickenwing|<icon type="stock">si.spikey.chickenwing|' /app/share/metainfo/si.spikey.chickenwing.metainfo.xml
+      - for s in 32x32 128x128 256x256@2; do install -Dm644 usr/share/icons/hicolor/$s/apps/chickenwing.png /app/share/icons/hicolor/$s/apps/si.spikey.chickenwing.png; done

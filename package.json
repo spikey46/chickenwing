@@ -1,6 +1,6 @@
 {
   "name": "chickenwing",
-  "version": "0.4.9",
+  "version": "0.5.0",
   "description": "A friendly SSH host manager on top of your system OpenSSH",
   "type": "module",
   "scripts": {

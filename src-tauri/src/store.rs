@@ -59,6 +59,52 @@ pub struct Host {
     pub vpn: Option<String>,
     /// Comes from ChickenWing Server: read-only here, except the login.
     pub remote: bool,
+    /// Shared host you may change on the server.
+    pub editable: bool,
+}
+
+/// A command to type into a terminal.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Snippet {
+    pub id: String,
+    pub name: String,
+    pub text: String,
+    /// Press Enter after it.
+    pub run: bool,
+    /// Shared by the server: read only here, and never run by itself.
+    pub remote: bool,
+}
+
+/// A port forwarding through one of the hosts.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Forward {
+    pub id: String,
+    pub name: String,
+    /// The host's id.
+    pub host: String,
+    /// "local" (-L), "remote" (-R) or "dynamic" (-D, a SOCKS proxy)
+    pub kind: String,
+    /// Where it listens; empty = 127.0.0.1.
+    pub bind: String,
+    pub port: u16,
+    pub target_host: String,
+    pub target_port: u16,
+    /// Shared by the server: read only here.
+    pub remote: bool,
+}
+
+/// Where the encrypted sync file is. The password and the passphrase are in the OS keyring.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct SyncLink {
+    /// "webdav" or "git"
+    pub kind: String,
+    pub url: String,
+    pub user: String,
+    /// Unix time of the last successful sync; 0 = never.
+    pub synced: u64,
 }
 
 /// A saved login. The password itself is in the OS keyring under the login id.
@@ -93,6 +139,10 @@ pub struct Store {
     pub hosts: Vec<Host>,
     pub logins: Vec<Login>,
     pub vpns: Vec<Vpn>,
+    pub snippets: Vec<Snippet>,
+    pub forwards: Vec<Forward>,
+    /// Encrypted sync between your own computers.
+    pub sync: Option<SyncLink>,
     /// The ChickenWing Server the `remote` entries come from.
     pub server: Option<ServerLink>,
 }
@@ -200,7 +250,10 @@ impl Store {
         let mut own = self.clone();
         own.groups.retain(|g| !g.remote);
         own.hosts.retain(|h| !h.remote);
+        own.snippets.retain(|s| !s.remote);
+        own.forwards.retain(|f| !f.remote);
         own.server = None;
+        own.sync = None;
         own.drop_dangling();
         let s = serde_json::to_string_pretty(&own).map_err(|e| e.to_string())?;
         fs::write(path, s).map_err(|e| format!("{path}: {e}"))
@@ -217,6 +270,8 @@ impl Store {
         }
         for g in &mut other.groups { g.remote = false; }
         for h in &mut other.hosts { h.remote = false; }
+        for s in &mut other.snippets { s.remote = false; }
+        for f in &mut other.forwards { f.remote = false; }
         let mut new_logins = Vec::new();
         for l in other.logins {
             if l.id.is_empty() || self.logins.iter().any(|x| x.id == l.id) { continue; }
@@ -231,6 +286,9 @@ impl Store {
             if g.id.is_empty() || self.groups.iter().any(|x| x.id == g.id) { continue; }
             self.groups.push(g);
         }
+        for x in other.snippets {
+            if !x.id.is_empty() && !self.snippets.iter().any(|s| s.id == x.id) { self.snippets.push(x); }
+        }
         let mut ids: HashSet<String> = self.hosts.iter().map(|h| h.id.clone()).collect();
         let mut known = self.known();
         let mut added = 0;
@@ -240,6 +298,10 @@ impl Store {
             ids.insert(h.id.clone());
             self.hosts.push(h);
             added += 1;
+        }
+        // of a host that is here under another id, the forwardings are left out
+        for f in other.forwards {
+            if !f.id.is_empty() && ids.contains(&f.host) && !self.forwards.iter().any(|x| x.id == f.id) { self.forwards.push(f); }
         }
         Ok((added, new_logins))
     }
@@ -258,6 +320,8 @@ impl Store {
             if h.group.as_ref().is_some_and(|g| !ids.contains(g)) { h.group = None; }
             if h.vpn.as_ref().is_some_and(|v| !vpns.contains(v.as_str())) { h.vpn = None; }
         }
+        let hosts: HashSet<&str> = self.hosts.iter().map(|h| h.id.as_str()).collect();
+        self.forwards.retain(|f| hosts.contains(f.host.as_str()));
     }
 
     /// What the window wants saved, on top of what is on disk: shared entries and the server
@@ -278,7 +342,12 @@ impl Store {
         self.hosts.retain(|h| !h.remote);
         self.groups.extend(groups);
         self.hosts.extend(hosts);
+        self.snippets.retain(|s| !s.remote);
+        self.snippets.extend(disk.snippets.iter().filter(|s| s.remote).cloned());
+        self.forwards.retain(|f| !f.remote);
+        self.forwards.extend(disk.forwards.iter().filter(|f| f.remote).cloned());
         self.server = disk.server.clone();
+        self.sync = disk.sync.clone();
         self.drop_dangling();
         self
     }
@@ -531,6 +600,7 @@ pub fn resolve_full(h: &Host, groups: &[Group], logins: &[Login]) -> (Host, Opti
     (r, pw)
 }
 
+#[cfg(test)]
 pub fn resolve(h: &Host, groups: &[Group]) -> Host {
     resolve_full(h, groups, &[]).0
 }

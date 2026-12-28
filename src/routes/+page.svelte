@@ -8,8 +8,9 @@
   import { homeDir, join } from "@tauri-apps/api/path";
   import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { openUrl } from "@tauri-apps/plugin-opener";
+  import { listen } from "@tauri-apps/api/event";
   import { checkUpdate, type Update } from "$lib/update";
-  import { api, newHost, newGroup, effective, target, groupPath, groupTree, subtree, vpnOf, type Candidate, type Group, type Host, type Login, type Store, type VpnStatus } from "$lib/api";
+  import { api, newHost, newGroup, effective, target, groupPath, groupTree, subtree, vpnOf, type Ask, type Candidate, type Forward, type ForwardStatus, type Group, type Host, type Login, type Snippet, type Store, type VpnStatus } from "$lib/api";
   import Terminal from "$lib/Terminal.svelte";
   import HostEditor from "$lib/HostEditor.svelte";
   import GroupEditor from "$lib/GroupEditor.svelte";
@@ -18,13 +19,20 @@
   import ServerDialog from "$lib/ServerDialog.svelte";
   import About from "$lib/About.svelte";
   import VpnEditor from "$lib/VpnEditor.svelte";
+  import Files from "$lib/Files.svelte";
+  import SnippetsEditor from "$lib/SnippetsEditor.svelte";
+  import ForwardsEditor from "$lib/ForwardsEditor.svelte";
+  import SyncDialog from "$lib/SyncDialog.svelte";
+  import AskDialog from "$lib/AskDialog.svelte";
+  import { writers } from "$lib/writers";
+  import { focusNow } from "$lib/focus";
   import Icon from "$lib/Icon.svelte";
   import WindowControls from "$lib/WindowControls.svelte";
   import { theme, applyTheme, toggleTheme } from "$lib/theme.svelte";
   import { grid, leaf, split, graft, remove, setRatio, measure, type Node, type Dir } from "$lib/layout";
 
   // a tab holds one or more panes; a tab with several panes is a "Coop"
-  type Pane = { id: string; host: Host | null; ended: boolean };
+  type Pane = { id: string; host: Host | null; ended: boolean; files: boolean }; // files = SFTP instead of a terminal
   type Tab = { id: string; title: string; color: string; panes: Pane[]; focus: string; renamed: boolean;
                layout: Node; groupId: string | null; broadcast: boolean };
   // tab groups: several tabs opened together, shown under one coloured chip
@@ -32,7 +40,7 @@
   let tabGroups = $state<TabGroup[]>([]);
   let tgctx = $state<{ x: number; y: number; gid: string } | null>(null);
 
-  let store = $state<Store>({ version: 2, groups: [], hosts: [], logins: [], vpns: [] });
+  let store = $state<Store>({ version: 2, groups: [], hosts: [], logins: [], vpns: [], snippets: [], forwards: [] });
   let tabs = $state<Tab[]>([]);
   let activeTab = $state<string>("hosts");
   let customTitlebar = $state(false);
@@ -91,7 +99,7 @@
   function openSideCtx(h: Host, e: MouseEvent) {
     e.preventDefault(); e.stopPropagation();
     ctx = null; gctx = null; tctx = null; tgctx = null;
-    hctx = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 90), h };
+    hctx = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 150), h };
   }
   let selectedGroup = $state<string | null>(null); // null = all, "__none__" = ungrouped
   let query = $state("");
@@ -103,7 +111,30 @@
   let showServer = $state(false);
   let showAbout = $state(false);
   let showVpns = $state(false);
-  const SHARED = "Shared entries are managed on the server";
+  let showSnippets = $state(false);
+  let showForwards = $state<{ host: string | null } | null>(null);
+  let showSync = $state(false);
+  let confirming = $state<{ text: string; action: string; run: () => void } | null>(null);
+  // questions of background connections (SFTP, port forwarding, sync), one at a time
+  let asks = $state<Ask[]>([]);
+  function answerAsk(answer: string | null) {
+    const a = asks.shift();
+    if (a) api.answerAsk(a.id, answer);
+  }
+  let forwardLive = $state<ForwardStatus[]>([]);
+  async function startForward(f: Forward) {
+    const h = store.hosts.find((x) => x.id === f.host);
+    if (!h) return say("The host of this forwarding is gone");
+    try { await api.forwardStart($state.snapshot(f), $state.snapshot(h) as Host, $state.snapshot(store.groups) as Group[], $state.snapshot(store.logins) as Login[]); }
+    catch (e) { say(`${e}`); }
+  }
+  // imports open a preview table first; nothing is added until it is confirmed there
+  let importing = $state<{ source: string; rows: Candidate[]; sharedGroup: boolean } | null>(null);
+  /** Something is open on top of the window: its keys are not the dashboard's. */
+  const overlay = $derived(!!(editing || editingGroup || showLogins || importing || showServer || showAbout || showVpns || showSnippets || showForwards || showSync || confirming || asks.length));
+
+  const SHARED = "You may not change these shared entries: they are managed on the server";
+  const PARTLY_SHARED = "Pick either your own hosts or shared ones";
   let syncing = $state(false);
   async function syncServer(quiet = false) {
     if (syncing) return;
@@ -136,13 +167,35 @@
   let undo = $state<Store | null>(null); // store before the last delete
   let gctx = $state<{ x: number; y: number; gid: string } | null>(null);
   let tctx = $state<{ x: number; y: number; tid: string } | null>(null);
-  let dialog = $state<{ kind: "add" | "rename"; tid: string; text: string } | null>(null);
+  let dialog = $state<{ kind: "add" | "rename" | "snippet"; tid: string; text: string } | null>(null);
   let moving = $state<string[] | null>(null); // host ids being moved to another group
   const dialogHosts = $derived.by(() => {
     if (dialog?.kind !== "add") return [];
     const q = dialog.text.trim().toLowerCase();
     return store.hosts.filter((h) => !q || [h.label, h.address, ...h.tags].some((x) => x.toLowerCase().includes(q))).slice(0, 40);
   });
+
+  const dialogSnippets = $derived.by(() => {
+    if (dialog?.kind !== "snippet") return [];
+    const q = dialog.text.trim().toLowerCase();
+    return store.snippets.filter((s) => !q || s.name.toLowerCase().includes(q) || s.text.toLowerCase().includes(q));
+  });
+  /** Types a snippet into the focused terminal, or into all of them with Cluck to all. */
+  function sendSnippet(s: Snippet) {
+    const t = tabs.find((x) => x.id === dialog?.tid);
+    dialog = null;
+    if (!t) return;
+    const keys = s.text.replace(/\r?\n/g, "\r") + (s.run ? "\r" : "");
+    const to = t.panes.filter((p) => !p.files && !p.ended && (t.broadcast || p.id === t.focus));
+    if (!to.length) return say("This pane has no terminal to type into");
+    for (const p of to) writers.get(p.id)?.(keys);
+    refocusTerm();
+  }
+  function openSnippets(t: Tab | undefined) {
+    if (!t) return;
+    if (store.snippets.length) dialog = { kind: "snippet", tid: t.id, text: "" };
+    else { (document.activeElement as HTMLElement | null)?.blur(); showSnippets = true; }
+  }
 
   const groupById = $derived(new Map(store.groups.map((g) => [g.id, g])));
   // with a server connected the left bar has two sources: this computer and the server
@@ -226,10 +279,11 @@
   });
 
   // hosts with a live terminal tab
-  const connectedIds = $derived(new Set(tabs.flatMap((t) => t.panes).filter((p) => !p.ended && p.host).map((p) => p.host!.id)));
+  const connectedIds = $derived(new Set(tabs.flatMap((t) => t.panes).filter((p) => !p.ended && !p.files && p.host).map((p) => p.host!.id)));
   const flat = $derived(sections.flatMap((s) => s.hosts));
   const picked = $derived(flat.filter((h) => sel.has(h.id)));
   const pickedShared = $derived(picked.some((h) => h.remote)); // the server owns these
+  const pickedLocked = $derived(picked.some((h) => h.remote && !h.editable));
 
   function clickCard(h: Host, e: MouseEvent) {
     ctx = null;
@@ -291,7 +345,7 @@
   function openCtx(h: Host, e: MouseEvent) {
     e.preventDefault();
     if (!sel.has(h.id)) { sel.clear(); sel.add(h.id); anchor = h.id; }
-    ctx = { x: Math.min(e.clientX, window.innerWidth - 200), y: Math.min(e.clientY, window.innerHeight - 180) };
+    ctx = { x: Math.min(e.clientX, window.innerWidth - 200), y: Math.max(0, Math.min(e.clientY, window.innerHeight - 260)) };
   }
   function connectPicked() { ctx = null; for (const h of picked) connect(h); }
   function movePicked() {
@@ -340,7 +394,8 @@
   function deletePicked() {
     ctx = null;
     if (!picked.length) return;
-    if (picked.some((h) => h.remote)) return say(SHARED);
+    if (pickedLocked) return say(SHARED);
+    if (pickedShared) return picked.every((h) => h.remote) ? deleteShared([...picked]) : say(PARTLY_SHARED);
     const ids = new Set(picked.map((h) => h.id));
     const before = $state.snapshot(store) as Store;
     const n = ids.size, first = picked[0].label;
@@ -349,6 +404,16 @@
     persist();
     undo = before;
     say(n === 1 ? `Deleted ${first}` : `Deleted ${n} hosts`);
+  }
+  /** Shared hosts go away for everyone, so this one asks first. */
+  function deleteShared(hosts: Host[]) {
+    const what = hosts.length === 1 ? hosts[0].label : `${hosts.length} hosts`;
+    confirming = { text: `Delete ${what} on the server? It disappears for everyone it is shared with, and this cannot be undone.`, action: "Delete", run: async () => {
+      editing = null;
+      try { for (const h of hosts) store = (await api.serverDeleteHost(h.id)).store; say(`Deleted ${what} on the server`); }
+      catch (e) { say(`${e}`); }
+      sel.clear();
+    } };
   }
   function undoDelete() {
     if (!undo) return;
@@ -440,7 +505,55 @@
     setTimeout(() => { if (toast === msg) { toast = ""; undo = null; } }, 6000);
   }
 
+  // encrypted sync between your own computers (sync.rs): fetch, merge, push
+  let cloudBusy = $state(false);
+  let cloudAgain = false;
+  let cloudError = $state("");
+  let cloudTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastSync = $state(Number(localStorage.getItem("sync-last")) || 0);
+  function cloudSoon() {
+    if (!store.sync) return;
+    clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(() => cloudSync(true), 5000);
+  }
+  async function cloudSync(quiet = false) {
+    if (!store.sync) return;
+    if (cloudBusy) { cloudAgain = true; return; }
+    cloudBusy = true;
+    let conflicts = 0, changed = false;
+    try {
+      for (let i = 0; ; i++) {
+        await api.syncFetch(!quiet);
+        for (;;) {
+          const now = $state.snapshot(store) as Store;
+          const r = await api.syncMerge(now);
+          // edited in the meantime: merge once more, with the edit
+          if (JSON.stringify($state.snapshot(store)) !== JSON.stringify(now)) continue;
+          saves++; // an answer of an older save must not bring the old store back
+          store = r.store;
+          if (r.changed) undo = null; // it would take back the other computer's changes too
+          changed ||= r.changed; conflicts += r.conflicts;
+          const at = await api.syncPush(!quiet, r.push);
+          if (at !== null) { lastSync = at; localStorage.setItem("sync-last", String(at)); }
+          else if (i >= 4) throw "Another computer keeps changing the file: try again later";
+          else break; // it was faster: fetch again
+          cloudError = "";
+          if (conflicts) say(`Synced. ${plural(conflicts, "entry", "entries")} changed on two computers: kept as on this one`);
+          else if (!quiet) say(changed ? "Synced: changes from another computer added" : "Synced");
+          return;
+        }
+      }
+    } catch (e) {
+      cloudError = `${e}`;
+      if (!quiet) say(`Sync failed: ${e}`);
+    } finally {
+      cloudBusy = false;
+      if (cloudAgain) { cloudAgain = false; cloudSoon(); }
+    }
+  }
+
   async function persist() {
+    cloudSoon();
     const seq = ++saves;
     try {
       // the backend keeps shared entries as the server sent them: show what was really saved
@@ -450,14 +563,14 @@
   }
 
   const colorOf = (h: Host | null) => (h ? groupById.get(h.group ?? "")?.color ?? "#6b7280" : "#6b7280");
-  const pane = (h: Host | null): Pane => ({ id: crypto.randomUUID(), host: h ? ($state.snapshot(h) as Host) : null, ended: false });
+  const pane = (h: Host | null, files = false): Pane => ({ id: crypto.randomUUID(), host: h ? ($state.snapshot(h) as Host) : null, ended: false, files: files && !!h });
   function retitle(t: Tab) {
     if (t.renamed) return;
-    t.title = t.panes.length === 1 ? (t.panes[0].host?.label ?? "Local") : `Coop · ${t.panes.length}`;
+    t.title = t.panes.length === 1 ? `${t.panes[0].files ? "Files · " : ""}${t.panes[0].host?.label ?? "Local"}` : `Coop · ${t.panes.length}`;
     t.color = t.panes.length === 1 ? colorOf(t.panes[0].host) : "#f2994a";
   }
-  function openTab(hosts: (Host | null)[], groupId: string | null = null) {
-    const panes = hosts.map(pane);
+  function openTab(hosts: (Host | null)[], groupId: string | null = null, files: boolean[] = []) {
+    const panes = hosts.map((h, i) => pane(h, files[i]));
     const t: Tab = { id: crypto.randomUUID(), title: "", color: "", panes, focus: panes[0].id, renamed: false,
                      layout: panes.length === 1 ? leaf(panes[0].id) : grid(panes.map((p) => p.id)), groupId, broadcast: false };
     retitle(t);
@@ -465,6 +578,13 @@
     activeTab = t.id;
   }
   function connect(h: Host | null) { openTab([h]); }
+  function openFiles(h: Host) { openTab([h], null, [true]); }
+  /** The files of the focused host, beside its terminal. */
+  function filesBeside(t: Tab | undefined) {
+    const h = t && focusedHost(t);
+    if (t && h) addPane(t.id, h, "row", true);
+    else if (t) say("A local terminal has no SFTP");
+  }
 
   function closeTab(id: string) {
     const i = tabs.findIndex((t) => t.id === id);
@@ -484,10 +604,10 @@
     retitle(t);
   }
   /** New pane next to the focused one: dir "row" = split right, "col" = split down. */
-  function addPane(tid: string, h: Host | null, dir: Dir = "row") {
+  function addPane(tid: string, h: Host | null, dir: Dir = "row", files = false) {
     const t = tabs.find((x) => x.id === tid);
     if (!t) return;
-    const p = pane(h);
+    const p = pane(h, files);
     t.panes.push(p);
     t.layout = split(t.layout, t.focus, p.id, dir);
     t.focus = p.id;
@@ -569,7 +689,7 @@
   function openTabCtx(tid: string, e: MouseEvent) {
     e.preventDefault();
     ctx = null; gctx = null;
-    tctx = { x: Math.min(e.clientX, window.innerWidth - 230), y: Math.min(e.clientY, window.innerHeight - 260), tid };
+    tctx = { x: Math.min(e.clientX, window.innerWidth - 230), y: Math.max(0, Math.min(e.clientY, window.innerHeight - 330)), tid };
   }
   const tctxTab = $derived(tctx ? tabs.find((t) => t.id === tctx!.tid) ?? null : null);
   function toggleBroadcast(t: Tab) {
@@ -578,12 +698,14 @@
   }
   const tgOf = (t: Tab) => (t.groupId ? tabGroups.find((g) => g.id === t.groupId) : undefined);
 
-  function tabAction(a: "dup" | "right" | "down" | "add" | "rename" | "others" | "close" | "broadcast", other?: string, dir: Dir = "row") {
+  function tabAction(a: "dup" | "right" | "down" | "add" | "rename" | "others" | "close" | "broadcast" | "files" | "snippet", other?: string, dir: Dir = "row") {
     const t = tctxTab;
     tctx = null;
     if (!t) return;
     if (other) bringIn(t.id, other, dir);
-    else if (a === "dup") openTab(t.panes.map((p) => p.host), t.groupId);
+    else if (a === "dup") openTab(t.panes.map((p) => p.host), t.groupId, t.panes.map((p) => p.files));
+    else if (a === "files") filesBeside(t);
+    else if (a === "snippet") openSnippets(t);
     else if (a === "right" || a === "down") addPane(t.id, focusedHost(t), a === "right" ? "row" : "col");
     else if (a === "add") dialog = { kind: "add", tid: t.id, text: "" };
     else if (a === "broadcast") toggleBroadcast(t);
@@ -616,6 +738,15 @@
       finally { adding = false; }
       return;
     }
+    const old = store.hosts.find((x) => x.id === h.id);
+    if (h.remote && old && (["label", "address", "user", "port", "jump", "notes", "group"] as const).some((k) => h[k] !== old[k]) || (h.remote && old && h.tags.join() !== old.tags.join())) {
+      if (adding) return;
+      adding = true;
+      try { store = (await api.serverUpdateHost(h)).store; editing = null; say("Saved on the server"); }
+      catch (e) { say(`${e}`); if (`${e}`.startsWith("Saved")) editing = null; }
+      finally { adding = false; }
+      return;
+    }
     if (newGroupName) {
       const palette = ["#f2994a", "#56ccf2", "#6fcf97", "#bb6bd9", "#eb5757", "#f2c94c", "#2f80ed"];
       const g = newGroup(newGroupName, palette[store.groups.length % palette.length]);
@@ -629,13 +760,12 @@
   }
 
   function deleteHost(h: Host) {
+    if (h.remote) return deleteShared([h]);
     store.hosts = store.hosts.filter((x) => x.id !== h.id);
     editing = null;
     persist();
   }
 
-  // imports open a preview table first; nothing is added until it is confirmed there
-  let importing = $state<{ source: string; rows: Candidate[]; sharedGroup: boolean } | null>(null);
   const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
   async function preview(kind: "ssh" | "csv", path: string | undefined, source: string) {
     importMenu = false;
@@ -662,7 +792,17 @@
     catch (e) { say(`Import failed: ${e}`); }
   }
 
-  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  const plural = (n: number, w: string, many = `${w}s`) => `${n} ${n === 1 ? w : many}`;
+  function exportSsh() {
+    importMenu = false;
+    confirming = { text: "Write your hosts to ~/.ssh/chickenwing.conf, and add one Include line for it at the top of ~/.ssh/config? The old config is kept as config.before-chickenwing. After that `ssh name` works in any terminal.", action: "Export", run: async () => {
+      try {
+        const r = await api.exportSshConfig();
+        if (r.skipped.length) skippedExport = r; else say(`Exported ${plural(r.hosts, "host")} to ${r.path}`);
+      } catch (e) { say(`Export failed: ${e}`); }
+    } };
+  }
+  let skippedExport = $state<{ hosts: number; skipped: string[]; path: string } | null>(null);
   async function importBackup() {
     importMenu = false;
     const path = await openDialog({ filters: [{ name: "ChickenWing backup", extensions: ["json"] }] });
@@ -695,13 +835,20 @@
     if (hctx && e.key === "Escape") { hctx = null; return; }
     if (peek && e.key === "Escape" && !ctx && !gctx) { e.preventDefault(); closePeek(); return; }
     const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select, .xterm");
-    if (activeTab === "hosts" && !typing && !editing && !editingGroup && !showLogins && !importing && !showServer && !showAbout && !showVpns) {
+    if (activeTab === "hosts" && !typing && !overlay && !skippedExport) {
       if (e.key === "Escape") { sel.clear(); ctx = null; gctx = null; return; }
       if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") { e.preventDefault(); for (const h of flat) sel.add(h.id); return; }
       if (e.key === "Delete" && sel.size) { e.preventDefault(); deletePicked(); return; }
       if (e.key === "Enter" && sel.size && !(e.target as HTMLElement)?.closest?.(".card, button, a")) { e.preventDefault(); connectPicked(); return; }
     }
+    if (asks.length || confirming) return;
     const mod = e.ctrlKey && e.shiftKey;
+    if (mod && activeTab !== "hosts" && !overlay && !dialog && ["f", "p"].includes(e.key.toLowerCase())) {
+      e.preventDefault();
+      const t = tabs.find((x) => x.id === activeTab);
+      if (e.key.toLowerCase() === "f") filesBeside(t); else openSnippets(t);
+      return;
+    }
     if (mod && e.key.toLowerCase() === "l") { e.preventDefault(); toggleSide(); return; }
     if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); activeTab = "hosts"; setTimeout(() => searchEl?.focus()); }
     else if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); connect(null); }
@@ -742,7 +889,20 @@
         .catch((e) => say(`Could not detect window decorations: ${e}`));
     }
     try { store = await api.load(); } catch (e) { say(`${e}`); }
-    if (isTauri() && store.server) syncServer(true); // offline: the hosts synced last stay
+    if (isTauri()) {
+      listen<Ask>("ask", (e) => { asks.push(e.payload); });
+      listen<string>("ask-done", (e) => { asks = asks.filter((a) => a.id !== e.payload); });
+      listen<Ask>("ask-note", (e) => say(`${e.payload.title}: ${e.payload.prompt}`));
+      listen<ForwardStatus[]>("forwards", (e) => {
+        const failed = e.payload.find((s) => s.state === "failed" && forwardLive.find((x) => x.id === s.id)?.state !== "failed");
+        forwardLive = e.payload;
+        if (failed && !showForwards) say(`Port forwarding ended: ${failed.error.split("\n").pop()}`);
+      });
+      api.forwardStatus().then((s) => (forwardLive = s)).catch(() => {});
+      if (store.server) await syncServer(true); // offline: the hosts synced last stay
+      cloudSync(true);
+      setInterval(() => cloudSync(true), 600_000);
+    }
     if (isTauri()) checkUpdate().then((u) => (update = u)).catch(() => {});
   });
 </script>
@@ -764,7 +924,7 @@
       <img src="/wing.png" width="30" height="30" alt="" draggable="false" /><span class="brand-name">ChickenWing</span>
       <button class="side-btn" title="{pinned || peek ? 'Close' : 'Open'} the left bar (Ctrl+Shift+L)" aria-expanded={pinned || peek} onclick={toggleSide}><Icon name="sidebar" /></button>
     </div>
-    <div class="tabs" inert={!!(editing || editingGroup || showLogins || dialog || moving || importing || showServer || showAbout || showVpns)}>
+    <div class="tabs" inert={!!(overlay || dialog || moving || skippedExport)}>
       <button class={["tab", { active: activeTab === "hosts" }]} onclick={() => (activeTab = "hosts")}>
         <Icon name="hosts" size={14} />Hosts
       </button>
@@ -868,6 +1028,9 @@
       <div class="side-foot">
         <button class="g" onclick={() => { peek = false; showLogins = true; }}><Icon name="key" />Saved logins<span class="n">{store.logins.length}</span></button>
         <button class="g" title="WireGuard inside ChickenWing, only for the sessions you pick" onclick={() => { peek = false; showVpns = true; }}><Icon name="shield" />VPNs<span class={["n", { "vpn-on": vpnLive.some((s) => s.connected) }]}>{vpnLive.length ? `${vpnLive.length} on` : store.vpns.length}</span></button>
+        <button class="g" title="Commands to type into a terminal (Ctrl+Shift+P there)" onclick={() => { peek = false; showSnippets = true; }}><Icon name="snippet" />Snippets<span class="n">{store.snippets.length}</span></button>
+        <button class="g" title="Ports through your hosts, without a terminal" onclick={() => { peek = false; showForwards = { host: null }; }}><Icon name="forward" />Port forwarding<span class={["n", { "vpn-on": forwardLive.some((s) => s.state === "on") }]}>{forwardLive.some((s) => s.state === "on") ? `${forwardLive.filter((s) => s.state === "on").length} on` : store.forwards.length}</span></button>
+        <button class="g" title={cloudError || "Your hosts on all your computers, encrypted, over WebDAV or git"} onclick={() => { peek = false; showSync = true; }}><Icon name="cloud" />Sync<span class={["n", { bad: !!cloudError }]}>{store.sync ? (cloudBusy ? "…" : cloudError ? "failed" : "on") : ""}</span></button>
         {#if update}
           <button class="g update" title={update.install ? "Download, install and restart ChickenWing" : "Open the download page"}
                   disabled={updating !== false} onclick={runUpdate}>
@@ -901,6 +1064,7 @@
                   <button onclick={importBackup}>From ChickenWing backup…</button>
                   <hr />
                   <button onclick={exportBackup}>Export hosts and logins…</button>
+                  <button onclick={exportSsh}>Export to ~/.ssh/config…</button>
                 </div>
               {/if}
             </div>
@@ -955,7 +1119,7 @@
                     </div>
                     <div class="card-actions">
                       <button class="icon" title="Connect" onclick={(e) => { e.stopPropagation(); connect(h); }}><Icon name="terminal" /></button>
-                      <button class="icon" title={h.remote ? "Your login" : "Edit"} onclick={(e) => { e.stopPropagation(); editing = h; }}><Icon name="edit" size={14} /></button>
+                      <button class="icon" title={h.remote && !h.editable ? "Your login" : "Edit"} onclick={(e) => { e.stopPropagation(); editing = h; }}><Icon name="edit" size={14} /></button>
                     </div>
                   </div>
                 {/each}
@@ -1012,6 +1176,7 @@
     {#if activeTab !== "hosts"}
       <button role="menuitem" onclick={() => connectSide(hctx!.h, true)}>Open beside</button>
     {/if}
+    <button role="menuitem" onclick={() => { const h = hctx!.h; hctx = null; peek = false; openFiles(h); }}>Files (SFTP)</button>
   </div>
 {/if}
 
@@ -1023,7 +1188,7 @@
     {#if t.panes.length > 1}
       <div class="pane-head">
         <span class="dot" style:background={p.ended ? "#6b7280" : colorOf(p.host)}></span>
-        <span class="pane-title">{p.host?.label ?? "Local"}</span>
+        <span class="pane-title">{p.files ? "Files · " : ""}{p.host?.label ?? "Local"}</span>
         {#if p.host}<span class="pane-addr">{target(effective(p.host, store.groups, store.logins))}{vpnOf(p.host, store.groups, store.vpns) ? ` · VPN ${vpnOf(p.host, store.groups, store.vpns)?.name}` : ""}</span>{/if}
         <span class="spacer"></span>
         <button class={["icon", "small", { on: t.broadcast }]} title="Cluck to all: type in every pane (Ctrl+Shift+B)" onclick={() => toggleBroadcast(t)}>📢</button>
@@ -1034,10 +1199,14 @@
       </div>
     {/if}
     <div class="pane-body">
+      {#if p.files && p.host}
+        <Files host={p.host} groups={$state.snapshot(store.groups) as Group[]} logins={$state.snapshot(store.logins) as Login[]} visible={activeTab === t.id} active={activeTab === t.id && t.focus === p.id} />
+      {:else}
       <Terminal host={p.host} groups={$state.snapshot(store.groups) as Group[]} logins={$state.snapshot(store.logins) as Login[]} active={activeTab === t.id && t.focus === p.id}
-                paneId={p.id} broadcastTo={() => (t.broadcast ? t.panes.filter((x) => !x.ended).map((x) => x.id) : null)}
+                paneId={p.id} broadcastTo={() => (t.broadcast ? t.panes.filter((x) => !x.ended && !x.files).map((x) => x.id) : null)}
                 onexit={(code) => { p.ended = true; if (code === 0) closePane(t.id, p.id); }}
                 onclose={() => closePane(t.id, p.id)} />
+      {/if}
     </div>
   </div>
 {/snippet}
@@ -1059,10 +1228,14 @@
     {:else}
       <button onclick={connectPicked}>▶ Connect</button>
     {/if}
-    {#if picked.length === 1}<button onclick={editPicked}>{pickedShared ? "🔑 Your login…" : "✎ Edit"}</button>{/if}
+    {#if picked.length === 1}
+      <button onclick={() => { ctx = null; openFiles(picked[0]); }}>📁 Files <span class="sub">SFTP</span></button>
+      <button onclick={() => { ctx = null; showForwards = { host: picked[0].id }; }}>⇄ Forward a port…</button>
+      <button onclick={editPicked}>{pickedLocked ? "🔑 Your login…" : "✎ Edit"}</button>
+    {/if}
     {#if !pickedShared}<button onclick={movePicked}>⇢ Move{picked.length > 1 ? ` ${picked.length}` : ""} to group…</button>{/if}
     <button onclick={duplicatePicked}>⧉ {pickedShared ? "Copy to this computer" : "Duplicate"}{picked.length > 1 ? ` (${picked.length})` : ""}</button>
-    {#if !pickedShared}
+    {#if !pickedLocked}
       <hr />
       <button class="danger" onclick={deletePicked}>🗑 Delete{picked.length > 1 ? ` ${picked.length}` : ""}</button>
     {/if}
@@ -1109,6 +1282,8 @@
         {/each}
       </div>
     {/if}
+    {#if focusedHost(tctxTab)}<button onclick={() => tabAction("files")}>📁 Files beside <kbd>Ctrl+Shift+F</kbd></button>{/if}
+    <button onclick={() => tabAction("snippet")}>⌨ Snippet… <kbd>Ctrl+Shift+P</kbd></button>
     {#if tctxTab.panes.length > 1}
       <button onclick={() => tabAction("broadcast")}>📢 {tctxTab.broadcast ? "Stop Cluck to all" : "Cluck to all"} <kbd>Ctrl+Shift+B</kbd></button>
     {/if}
@@ -1135,6 +1310,15 @@
         <!-- svelte-ignore a11y_autofocus -->
         <input autofocus bind:value={dialog.text} placeholder="Empty = automatic name"
                onkeydown={(e) => { if (e.key === "Enter") dialogRename(); if (e.key === "Escape") dialog = null; }} />
+      {:else if dialog.kind === "snippet"}
+        <h4>Type a snippet{tabs.find((x) => x.id === dialog?.tid)?.broadcast ? " into every pane" : ""}</h4>
+        <input {@attach focusNow} bind:value={dialog.text} placeholder="Search snippets…"
+               onkeydown={(e) => { if (e.key === "Enter" && dialogSnippets.length) { e.preventDefault(); sendSnippet(dialogSnippets[0]); } if (e.key === "Escape") { dialog = null; refocusTerm(); } }} />
+        <div class="pick">
+          {#each dialogSnippets as s (s.id)}
+            <button title={s.text} onclick={() => sendSnippet(s)}>{s.name}<span class="pane-addr snip">{s.text.split("\n")[0]}</span>{#if s.run}<span class="n">↵</span>{/if}</button>
+          {/each}
+        </div>
       {:else}
         <h4>Hatch another host (split right)</h4>
         <!-- svelte-ignore a11y_autofocus -->
@@ -1182,6 +1366,44 @@
 {/if}
 {#if showServer}
   <ServerDialog link={store.server ?? null} onstore={(s) => (store = s)} onsync={() => syncServer()} {say} onclose={() => (showServer = false)} />
+{/if}
+
+{#if showSnippets}
+  <SnippetsEditor snippets={store.snippets} onsave={(s) => { store.snippets = s; persist(); }} onclose={() => { showSnippets = false; refocusTerm(); }} />
+{/if}
+{#if showForwards}
+  <ForwardsEditor forwards={store.forwards} hosts={store.hosts} live={forwardLive} startHost={showForwards.host} onsave={(f) => { store.forwards = f; persist(); }}
+                  onstart={startForward} onstop={(id) => api.forwardStop(id)} onopen={(u) => openUrl(u).catch((e) => say(`${e}`))} onclose={() => (showForwards = null)} />
+{/if}
+{#if showSync}
+  <SyncDialog link={store.sync ? { ...store.sync, synced: lastSync } : null} busy={cloudBusy} problem={cloudError} onsync={() => cloudSync()}
+              onsetup={(s) => { store = s; lastSync = 0; localStorage.removeItem("sync-last"); cloudSync(); }}
+              onstore={(s) => { store = s; cloudError = ""; showSync = false; say("Sync is off on this computer"); }} onclose={() => (showSync = false)} />
+{/if}
+{#if confirming}
+  <div class="modal-bg" role="presentation" onclick={() => (confirming = null)}>
+    <div class="modal" role="alertdialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { e.stopPropagation(); if (e.key === "Escape") confirming = null; }}>
+      <p class="modal-text">{confirming.text}</p>
+      <div class="modal-actions">
+        <button class="ghost" {@attach focusNow} onclick={() => (confirming = null)}>Cancel</button>
+        <button class={confirming.action === "Delete" ? "danger" : "primary"} onclick={() => { const run = confirming?.run; confirming = null; run?.(); }}>{confirming.action}</button>
+      </div>
+    </div>
+  </div>
+{/if}
+{#if skippedExport}
+  <div class="modal-bg" role="presentation" onclick={() => (skippedExport = null)}>
+    <div class="modal" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { e.stopPropagation(); if (e.key === "Escape") skippedExport = null; }}>
+      <h4>Exported {plural(skippedExport.hosts, "host")}, {skippedExport.skipped.length} left out</h4>
+      <div class="modal-list">{#each skippedExport.skipped as s, i (i)}<div>{s}</div>{/each}</div>
+      <div class="modal-actions">
+        <button class="ghost" {@attach focusNow} onclick={() => (skippedExport = null)}>Close</button>
+      </div>
+    </div>
+  </div>
+{/if}
+{#if asks.length}
+  {#key asks[0].id}<AskDialog ask={asks[0]} onanswer={answerAsk} />{/key}
 {/if}
 
 {#if showLogins}
@@ -1305,6 +1527,11 @@
   .modal h4 { margin: 0 0 10px; font-size: 14px; }
   .modal input { width: 100%; box-sizing: border-box; padding: 9px 10px; border-radius: 7px; border: 1px solid var(--line);
     background: var(--bg); color: var(--text); font-size: 14px; }
+  .modal-text { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .modal-list { max-height: 45vh; overflow: auto; font-size: 12px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
+  .snip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .n.bad { color: #eb5757; }
   .pick { margin-top: 8px; max-height: 50vh; overflow: auto; display: flex; flex-direction: column; }
   .pick button { display: flex; align-items: center; gap: 8px; background: transparent; border: 0; padding: 7px 8px;
     border-radius: 6px; text-align: left; color: var(--text); }

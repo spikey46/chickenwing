@@ -1,6 +1,6 @@
 [package]
 name = "chickenwing"
-version = "0.4.9"
+version = "0.5.0"
 description = "ChickenWing - a friendly SSH host manager on top of your system OpenSSH"
 authors = ["Matic Jovanovič <spikey.si>"]
 license = "GPL-3.0-or-later"
@@ -41,6 +41,9 @@ ureq = { version = "3", features = ["json", "platform-verifier"] }
 boringtun = { version = "0.6", default-features = false }
 smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-dns"] }
 base64 = "0.22"
+# encrypted sync (sync.rs): a key from the passphrase, and the encryption
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

@@ -54,8 +54,8 @@ export interface Candidate {
 }
 
 export interface Host {
-  /** From ChickenWing Server: read-only, except the login. */
-  remote?: boolean;
+  /** From ChickenWing Server: read-only, except the login. `editable` = you may change it there. */
+  remote?: boolean; editable?: boolean;
   id: string;
   label: string;
   address: string;
@@ -100,13 +100,87 @@ export interface VpnStatus {
   tx: number;
 }
 
+/** A command to type into a terminal. */
+export interface Snippet {
+  id: string;
+  name: string;
+  text: string;
+  /** Press Enter after it. */
+  run: boolean;
+  /** Shared by the server: read only here. */
+  remote?: boolean;
+}
+
+/** A port forwarding through one of the hosts. */
+export interface Forward {
+  id: string;
+  name: string;
+  /** The host's id. */
+  host: string;
+  kind: "local" | "remote" | "dynamic";
+  /** Where it listens; empty = 127.0.0.1. */
+  bind: string;
+  port: number;
+  target_host: string;
+  target_port: number;
+  /** Shared by the server: read only here. */
+  remote?: boolean;
+}
+
+/** A forwarding that runs, or that ended with an error; a stopped one has no status. */
+export interface ForwardStatus {
+  id: string;
+  state: "starting" | "on" | "failed";
+  error: string;
+}
+
+/** Where the encrypted sync file is. */
+export interface SyncLink {
+  kind: "webdav" | "git";
+  url: string;
+  user: string;
+  synced: number;
+}
+
+export interface Merged {
+  store: Store;
+  /** Something came from another computer. */
+  changed: boolean;
+  /** Entries changed on both sides; this computer's version was kept. */
+  conflicts: number;
+  push: boolean;
+}
+
+/** A question of a background ssh or git. */
+export interface Ask {
+  id: string;
+  title: string;
+  prompt: string;
+  /** "confirm" = yes or no */
+  hint: string;
+}
+
+export interface FileEntry {
+  name: string;
+  kind: "dir" | "file" | "link" | "other";
+  /** Can be opened as a folder. */
+  dir: boolean;
+  size: number;
+  /** Unix time. */
+  mtime: number;
+  mode: number;
+}
+
 export interface Store {
   server?: ServerLink | null;
+  sync?: SyncLink | null;
   version: number;
   groups: Group[];
   hosts: Host[];
   logins: Login[];
   vpns: Vpn[];
+  snippets: Snippet[];
+  forwards: Forward[];
 }
 
 export const api = {
@@ -115,6 +189,8 @@ export const api = {
   serverConnect: (url: string, email: string, password: string, code: string) => invoke<Synced>("server_connect", { url, email, password, code }),
   serverSync: () => invoke<Synced>("server_sync"),
   serverAddHost: (host: Host, newGroup: string) => invoke<Synced>("server_add_host", { host, newGroup }),
+  serverUpdateHost: (host: Host) => invoke<Synced>("server_update_host", { host }),
+  serverDeleteHost: (id: string) => invoke<Synced>("server_delete_host", { id }),
   serverDisconnect: () => invoke<Store>("server_disconnect"),
   /** Hosts found in a file, nothing saved yet. ssh: no path = ~/.ssh/config; csv: any host list (a Termius export too). */
   previewImport: (kind: "ssh" | "csv", path?: string) => invoke<Candidate[]>("preview_import", { kind, path: path ?? null }),
@@ -124,6 +200,31 @@ export const api = {
   exportBackup: (path: string) => invoke<[number, number]>("export_backup", { path }),
   /** Merges a backup file; returns [store, hosts added, logins added]. */
   importBackup: (path: string) => invoke<[Store, number, number]>("import_backup", { path }),
+  /** Writes ~/.ssh/chickenwing.conf and includes it from ~/.ssh/config. */
+  exportSshConfig: () => invoke<{ hosts: number; skipped: string[]; path: string }>("export_ssh_config"),
+  answerAsk: (id: string, answer: string | null) => invoke<void>("answer_ask", { id, answer }),
+  /** Returns the id of the connection and the home folder. */
+  sftpOpen: (host: Host, groups: Group[], logins: Login[]) => invoke<[string, string]>("sftp_open", { host, groups, logins }),
+  sftpClose: (id: string) => invoke<void>("sftp_close", { id }),
+  sftpList: (id: string, path: string) => invoke<[string, FileEntry[]]>("sftp_list", { id, path }),
+  sftpMkdir: (id: string, path: string) => invoke<void>("sftp_mkdir", { id, path }),
+  sftpRename: (id: string, from: string, to: string) => invoke<void>("sftp_rename", { id, from, to }),
+  sftpDelete: (id: string, paths: string[]) => invoke<void>("sftp_delete", { id, paths }),
+  /** Returns the number of files, and what was left out. */
+  sftpTransfer: (id: string, transfer: string, upload: boolean, paths: string[], to: string) =>
+    invoke<[number, string[]]>("sftp_transfer", { id, transfer, upload, paths, to }),
+  sftpCancel: (transfer: string) => invoke<void>("sftp_cancel", { transfer }),
+  forwardStart: (forward: Forward, host: Host, groups: Group[], logins: Login[]) => invoke<void>("forward_start", { forward, host, groups, logins }),
+  forwardStop: (id: string) => invoke<void>("forward_stop", { id }),
+  forwardStatus: () => invoke<ForwardStatus[]>("forward_status"),
+  /** Returns the store, and whether another computer has synced there before. */
+  syncSetup: (kind: string, url: string, user: string, password: string, passphrase: string) =>
+    invoke<[Store, boolean]>("sync_setup", { kind, url, user, password, passphrase }),
+  syncOff: () => invoke<Store>("sync_off"),
+  syncFetch: (interactive: boolean) => invoke<void>("sync_fetch", { interactive }),
+  syncMerge: (store: Store) => invoke<Merged>("sync_merge", { store }),
+  /** Returns the time of the sync, or null when another computer was faster. */
+  syncPush: (interactive: boolean, push: boolean) => invoke<number | null>("sync_push", { interactive, push }),
   sshCommand: (host: Host, groups: Group[], logins: Login[]) => invoke<string>("ssh_command", { host, groups, logins }),
   openSsh: (host: Host, groups: Group[], logins: Login[], cols: number, rows: number) =>
     invoke<string>("open_ssh", { host, groups, logins, cols, rows }),
